@@ -109,18 +109,18 @@ class AppTheme {
         indicatorColor: themeColorScheme.primaryContainer,
         backgroundColor: themeColorScheme.surface,
         labelTextStyle: WidgetStateProperty.resolveWith((states) {
-          if (states.contains(WidgetState.selected)) {
-            return GoogleFonts.poppins(
-              fontSize: 12,
-              fontWeight: FontWeight.w600,
-              color: themeColorScheme.primary,
-            );
-          }
-          return GoogleFonts.poppins(
-            fontSize: 12,
-            fontWeight: FontWeight.w500,
-            color: themeColorScheme.onSurfaceVariant,
-          );
+          final isSelected = states.contains(WidgetState.selected);
+          final color = isSelected
+              ? themeColorScheme.primary
+              : themeColorScheme.onSurfaceVariant;
+          final weight = isSelected ? FontWeight.w600 : FontWeight.w500;
+          return useSystemFont
+              ? TextStyle(fontSize: 12, fontWeight: weight, color: color)
+              : GoogleFonts.poppins(
+                  fontSize: 12,
+                  fontWeight: weight,
+                  color: color,
+                );
         }),
       ),
       switchTheme: SwitchThemeData(
@@ -207,18 +207,18 @@ class AppTheme {
         indicatorColor: themeColorScheme.primaryContainer,
         backgroundColor: themeColorScheme.surface,
         labelTextStyle: WidgetStateProperty.resolveWith((states) {
-          if (states.contains(WidgetState.selected)) {
-            return GoogleFonts.poppins(
-              fontSize: 12,
-              fontWeight: FontWeight.w600,
-              color: themeColorScheme.primary,
-            );
-          }
-          return GoogleFonts.poppins(
-            fontSize: 12,
-            fontWeight: FontWeight.w500,
-            color: themeColorScheme.onSurfaceVariant,
-          );
+          final isSelected = states.contains(WidgetState.selected);
+          final color = isSelected
+              ? themeColorScheme.primary
+              : themeColorScheme.onSurfaceVariant;
+          final weight = isSelected ? FontWeight.w600 : FontWeight.w500;
+          return useSystemFont
+              ? TextStyle(fontSize: 12, fontWeight: weight, color: color)
+              : GoogleFonts.poppins(
+                  fontSize: 12,
+                  fontWeight: weight,
+                  color: color,
+                );
         }),
       ),
       switchTheme: SwitchThemeData(
