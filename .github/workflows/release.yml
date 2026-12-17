@@ -24,6 +24,7 @@ jobs:
         with:
           script: |
             const tagName = process.env.TAG_NAME;
+            const isPrerelease = context.ref.startsWith('refs/tags/') && tagName.includes('-');
             const { data } = await github.rest.repos.createRelease({
               owner: context.repo.owner,
               repo: context.repo.repo,
@@ -31,7 +32,7 @@ jobs:
               name: `LocalType ${tagName}`,
               body: 'Release assets for LocalType',
               draft: true,
-              prerelease: false
+              prerelease: isPrerelease
             });
             core.setOutput('release_id', String(data.id));
             core.setOutput('tag_name', tagName);

@@ -64,7 +64,7 @@ class SettingsScreen extends StatelessWidget {
             title: '软件版本',
             subtitle: provider.isCheckingUpdate
                 ? '正在检查更新...'
-                : '当前版本 v${provider.currentVersion}\n点击检查更新',
+                : '当前版本 v${provider.currentVersion} · 点击检查更新',
             color: Colors.teal,
             trailing: provider.isCheckingUpdate
                 ? SizedBox(
