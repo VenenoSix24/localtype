@@ -85,6 +85,7 @@ pub struct ServerState {
     pub pending_pair_codes: Arc<Mutex<HashMap<String, PendingPairCode>>>,
     pub active_sessions: Arc<Mutex<HashMap<String, (String, u64)>>>,
     pub active_connections: Arc<Mutex<HashMap<String, mpsc::UnboundedSender<String>>>>,
+    pub pending_pair_connections: Arc<Mutex<HashMap<String, mpsc::UnboundedSender<String>>>>,
     pub runtime_status: Arc<Mutex<ServerRuntimeStatus>>,
     pub session_counter: Arc<AtomicU64>,
     devices_path: PathBuf,
@@ -119,6 +120,7 @@ impl ServerState {
             pending_pair_codes: Arc::new(Mutex::new(HashMap::new())),
             active_sessions: Arc::new(Mutex::new(HashMap::new())),
             active_connections: Arc::new(Mutex::new(HashMap::new())),
+            pending_pair_connections: Arc::new(Mutex::new(HashMap::new())),
             runtime_status: Arc::new(Mutex::new(ServerRuntimeStatus {
                 running: false,
                 port: initial_port,
@@ -203,9 +205,25 @@ impl ServerState {
         code
     }
 
+    pub fn register_pending_pairing(&self, client_id: &str, tx: mpsc::UnboundedSender<String>) {
+        let mut pending_conns = self.pending_pair_connections.lock().unwrap();
+        pending_conns.insert(client_id.to_string(), tx);
+    }
+
+    pub fn unregister_pending_pairing(&self, client_id: &str) {
+        let mut pending_conns = self.pending_pair_connections.lock().unwrap();
+        pending_conns.remove(client_id);
+    }
+
     pub fn cancel_pairing(&self, client_id: &str) {
         let mut pending = self.pending_pair_codes.lock().unwrap();
         pending.remove(client_id);
+        drop(pending);
+
+        let mut pending_conns = self.pending_pair_connections.lock().unwrap();
+        if let Some(tx) = pending_conns.remove(client_id) {
+            let _ = tx.send("pairing_cancelled".to_string());
+        }
     }
 
     pub fn verify_pairing_code(
@@ -329,6 +347,26 @@ impl ServerState {
         }
     }
 
+    /// 通知所有在线连接端口已变更并断开旧会话
+    pub fn notify_port_changed(&self, new_port: u16) {
+        let active_txs: Vec<_> = {
+            let mut connections = self.active_connections.lock().unwrap();
+            connections.drain().map(|(_, tx)| tx).collect()
+        };
+        let cmd = format!("port_changed:{}", new_port);
+        for tx in active_txs {
+            let _ = tx.send(cmd.clone());
+        }
+
+        let pending_txs: Vec<_> = {
+            let mut pending = self.pending_pair_connections.lock().unwrap();
+            pending.drain().map(|(_, tx)| tx).collect()
+        };
+        for tx in pending_txs {
+            let _ = tx.send("kick".to_string());
+        }
+    }
+
     pub fn update_client_os(&self, device_id: &str, os: &str) {
         let mut clients = self.trusted_clients.lock().unwrap();
         if let Some(client) = clients.get_mut(device_id) {
@@ -439,6 +477,27 @@ mod tests {
         let (count_after, _) = state.unregister_active_session("dev-1", s2);
         assert_eq!(count_after, 0);
         assert!(!state.active_connections.lock().unwrap().contains_key("dev-1"));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn notifies_clients_on_port_change_and_cancel_pairing() {
+        let dir = temp_dir("port_and_cancel");
+        let state = ServerState::from_dir(dir.clone());
+        let (active_tx, mut active_rx) = mpsc::unbounded_channel();
+        let (pending_tx, mut pending_rx) = mpsc::unbounded_channel();
+
+        let s1 = state.next_session_id();
+        state.register_active_session("dev-1", "1.1.1.1".into(), s1, active_tx);
+        state.generate_pairing_code("dev-2");
+        state.register_pending_pairing("dev-2", pending_tx);
+
+        state.cancel_pairing("dev-2");
+        assert_eq!(pending_rx.try_recv().ok().as_deref(), Some("pairing_cancelled"));
+
+        state.notify_port_changed(9000);
+        assert_eq!(active_rx.try_recv().ok().as_deref(), Some("port_changed:9000"));
+        assert!(state.active_connections.lock().unwrap().is_empty());
         let _ = fs::remove_dir_all(dir);
     }
 }

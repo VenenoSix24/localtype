@@ -139,7 +139,7 @@ class _ConnectionScreenState extends State<ConnectionScreen>
                 child: TextButton(
                   onPressed: () => _showManualInputDialog(context, provider),
                   child: Text(
-                    '手动输入 IP 连接',
+                    '手动连接（#编号 / IP）',
                     style: theme.textTheme.labelMedium?.copyWith(
                       color: theme.colorScheme.primary.withValues(alpha: 0.6),
                     ),
@@ -349,7 +349,7 @@ class _ConnectionScreenState extends State<ConnectionScreen>
                 OutlinedButton.icon(
                   onPressed: () => _showManualInputDialog(context, provider),
                   icon: const Icon(Icons.keyboard_rounded, size: 18),
-                  label: const Text('手动输入 IP 地址'),
+                  label: const Text('手动连接（#编号 / IP）'),
                 ),
               ],
             ),
@@ -466,6 +466,12 @@ class _ConnectionScreenState extends State<ConnectionScreen>
                 );
               }
             },
+            onLongPress: isSaved
+                ? () {
+                    HapticFeedback.mediumImpact();
+                    _showUnpairDialog(context, provider, device);
+                  }
+                : null,
             borderRadius: BorderRadius.circular(28),
             child: Padding(
               padding: const EdgeInsets.all(16),
@@ -545,26 +551,17 @@ class _ConnectionScreenState extends State<ConnectionScreen>
                   Column(
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: [
-                      IconButton(
-                        icon: Icon(
-                          isSaved
-                              ? Icons.star_rounded
-                              : Icons.star_outline_rounded,
-                          color: isSaved
-                              ? Colors.orange
-                              : theme.colorScheme.outline,
-                          size: 24,
+                      if (isSaved)
+                        IconButton(
+                          icon: Icon(
+                            Icons.link_off_rounded,
+                            color: theme.colorScheme.outline,
+                            size: 20,
+                          ),
+                          tooltip: '取消配对',
+                          onPressed: () =>
+                              _showUnpairDialog(context, provider, device),
                         ),
-                        onPressed: () {
-                          provider.toggleFavorite(
-                            device.ip,
-                            device.name,
-                            device.os,
-                            device.serverId,
-                            port: device.port,
-                          );
-                        },
-                      ),
                       if (isCurrent)
                         const Icon(Icons.link_rounded,
                             color: Colors.green, size: 20),
@@ -576,6 +573,40 @@ class _ConnectionScreenState extends State<ConnectionScreen>
           ),
         ),
       ),
+    );
+  }
+
+  void _showUnpairDialog(
+    BuildContext context,
+    LocalTypeProvider provider,
+    DiscoveredDevice device,
+  ) {
+    showDialog<void>(
+      context: context,
+      builder: (ctx) {
+        final dialogTheme = Theme.of(ctx);
+        return AlertDialog(
+          title: const Text('取消配对'),
+          content: Text('取消与 "${device.displayName}" 的配对？'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: () {
+                Navigator.pop(ctx);
+                provider.unpairDevice(device.ip, serverId: device.serverId);
+              },
+              style: FilledButton.styleFrom(
+                backgroundColor: dialogTheme.colorScheme.error,
+                foregroundColor: dialogTheme.colorScheme.onError,
+              ),
+              child: const Text('确认取消'),
+            ),
+          ],
+        );
+      },
     );
   }
 
@@ -616,7 +647,17 @@ class _ManualConnectDialog extends StatefulWidget {
 class _ManualConnectDialogState extends State<_ManualConnectDialog> {
   final TextEditingController _ipController = TextEditingController();
   final TextEditingController _portController = TextEditingController();
+  String? _subnetPrefix;
   String? _errorText;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.provider.detectLocalSubnet().then((prefix) {
+      if (!mounted) return;
+      setState(() => _subnetPrefix = prefix);
+    });
+  }
 
   @override
   void dispose() {
@@ -637,12 +678,21 @@ class _ManualConnectDialogState extends State<_ManualConnectDialog> {
       fallbackPort = parsedPort;
     }
 
-    final parsed = LocalTypeProvider.parseHostAndPort(
-      _ipController.text,
+    final rawInput = _ipController.text.trim();
+    final parsed = LocalTypeProvider.parseAddressOrCode(
+      rawInput,
+      subnetPrefix: _subnetPrefix,
       fallbackPort: fallbackPort,
     );
     if (parsed == null) {
-      setState(() => _errorText = '请输入有效的 IP 地址');
+      if (LocalTypeProvider.isQuickCodeInput(rawInput) &&
+          _subnetPrefix == null) {
+        setState(() => _errorText = '未检测到局域网网段，请输入完整 IP 地址');
+      } else if (LocalTypeProvider.isQuickCodeInput(rawInput)) {
+        setState(() => _errorText = '编号需在 0 到 255 之间');
+      } else {
+        setState(() => _errorText = '请输入有效的 #编号 或 IP 地址');
+      }
       return;
     }
 
@@ -663,10 +713,15 @@ class _ManualConnectDialogState extends State<_ManualConnectDialog> {
             onChanged: (_) {
               if (_errorText != null) setState(() => _errorText = null);
             },
-            decoration: const InputDecoration(
-              labelText: 'IP 地址',
-              hintText: '192.168.1.x',
-              border: OutlineInputBorder(),
+            decoration: InputDecoration(
+              labelText: '#编号 或 IP 地址',
+              hintText: _subnetPrefix != null
+                  ? '如 101 或 ${_subnetPrefix}101'
+                  : '如 192.168.1.101',
+              helperText: _subnetPrefix != null
+                  ? '当前网段 ${_subnetPrefix}x，可直接输入编号'
+                  : null,
+              border: const OutlineInputBorder(),
             ),
             keyboardType: TextInputType.url,
           ),

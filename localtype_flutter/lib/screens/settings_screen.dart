@@ -62,8 +62,24 @@ class SettingsScreen extends StatelessWidget {
             context,
             icon: Icons.info_outline_rounded,
             title: '软件版本',
-            subtitle: '当前版本 v${provider.currentVersion}',
+            subtitle: provider.isCheckingUpdate
+                ? '正在检查更新...'
+                : '当前版本 v${provider.currentVersion}\n点击检查更新',
             color: Colors.teal,
+            trailing: provider.isCheckingUpdate
+                ? SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: theme.colorScheme.primary,
+                    ),
+                  )
+                : Icon(
+                    Icons.refresh_rounded,
+                    size: 20,
+                    color: theme.colorScheme.outline,
+                  ),
             onTap: () async {
               if (provider.isCheckingUpdate) return;
               await provider.checkForUpdate();
@@ -121,6 +137,7 @@ class SettingsScreen extends StatelessWidget {
     required Color color,
     Widget? destination,
     VoidCallback? onTap,
+    Widget? trailing,
   }) {
     final theme = Theme.of(context);
     return Container(
@@ -179,13 +196,14 @@ class SettingsScreen extends StatelessWidget {
                     ],
                   ),
                 ),
-                Icon(
-                  onTap != null
-                      ? Icons.open_in_new_rounded
-                      : Icons.chevron_right_rounded,
-                  size: 20,
-                  color: theme.colorScheme.outline,
-                ),
+                trailing ??
+                    Icon(
+                      onTap != null
+                          ? Icons.open_in_new_rounded
+                          : Icons.chevron_right_rounded,
+                      size: 20,
+                      color: theme.colorScheme.outline,
+                    ),
               ],
             ),
           ),

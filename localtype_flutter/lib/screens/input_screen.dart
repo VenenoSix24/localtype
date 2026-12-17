@@ -86,7 +86,7 @@ class _InputScreenState extends State<InputScreen> {
         _clearSelection();
         break;
       case 'resend':
-        for (var m in selectedMessages) {
+        for (var m in selectedMessages.reversed) {
           provider.sendDirectText(m.text);
         }
         _clearSelection();
@@ -846,10 +846,10 @@ class _ChatBubbleState extends State<_ChatBubble> {
                   curve: Curves.easeInOutCubic,
                   margin: EdgeInsets.only(
                       left: widget.isSelectionMode ? 18 : 44),
-                  child: GestureDetector(
-                    onTapDown: (_) => setState(() => _isPressed = true),
-                    onTapCancel: () => setState(() => _isPressed = false),
-                    onTapUp: (_) => setState(() => _isPressed = false),
+                  child: Listener(
+                    onPointerDown: (_) => setState(() => _isPressed = true),
+                    onPointerCancel: (_) => setState(() => _isPressed = false),
+                    onPointerUp: (_) => setState(() => _isPressed = false),
                     child: AnimatedScale(
                       scale: _isPressed ? 0.98 : 1.0,
                       duration: const Duration(milliseconds: 100),

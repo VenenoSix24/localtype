@@ -24,6 +24,46 @@ void main() {
     });
   });
 
+  group('LocalTypeProvider.parseAddressOrCode', () {
+    test('expands quick code with or without hash prefix', () {
+      final a = LocalTypeProvider.parseAddressOrCode(
+        '101',
+        subnetPrefix: '192.168.1.',
+      );
+      expect(a?.ip, '192.168.1.101');
+      expect(a?.port, LocalTypeProvider.defaultPort);
+
+      final b = LocalTypeProvider.parseAddressOrCode(
+        '#42:9000',
+        subnetPrefix: '10.0.0.',
+      );
+      expect(b?.ip, '10.0.0.42');
+      expect(b?.port, 9000);
+    });
+
+    test('supports full IP and rejects out-of-range quick code or missing subnet',
+        () {
+      final full = LocalTypeProvider.parseAddressOrCode(
+        '192.168.50.8:8766',
+        subnetPrefix: null,
+      );
+      expect(full?.ip, '192.168.50.8');
+      expect(full?.port, 8766);
+
+      expect(
+        LocalTypeProvider.parseAddressOrCode('101', subnetPrefix: null),
+        isNull,
+      );
+      expect(
+        LocalTypeProvider.parseAddressOrCode(
+          '300',
+          subnetPrefix: '192.168.1.',
+        ),
+        isNull,
+      );
+    });
+  });
+
   group('LocalTypeProvider.parseDiscoveryResponse', () {
     test('parses 4-field legacy response with default port', () {
       final device = LocalTypeProvider.parseDiscoveryResponse(
