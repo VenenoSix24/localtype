@@ -15,15 +15,13 @@ type ThemeMode = 'system' | 'light' | 'dark';
 interface ThemeContextType {
   theme: ThemeMode;
   setTheme: (t: ThemeMode) => void;
-  currentTheme: 'light' | 'dark';
 }
 const ThemeContext = createContext<ThemeContextType>({
-  theme: 'system', setTheme: () => { }, currentTheme: 'dark',
+  theme: 'system', setTheme: () => { },
 });
 
 function ThemeProvider({ children }: { children: ReactNode }) {
   const [theme, setTheme] = useState<ThemeMode>(() => (localStorage.getItem('theme') as ThemeMode) || 'system');
-  const [currentTheme, setCurrentTheme] = useState<'light' | 'dark'>('dark');
 
   // 主题应用逻辑
   useEffect(() => {
@@ -42,7 +40,6 @@ function ThemeProvider({ children }: { children: ReactNode }) {
 
     const resolved = computeTheme();
     root.classList.add(resolved);
-    setCurrentTheme(resolved as 'light' | 'dark');
 
     // 监听系统主题变化
     const mq = window.matchMedia('(prefers-color-scheme: dark)');
@@ -51,14 +48,13 @@ function ThemeProvider({ children }: { children: ReactNode }) {
         root.classList.remove('light', 'dark');
         const newResolved = mq.matches ? 'dark' : 'light';
         root.classList.add(newResolved);
-        setCurrentTheme(newResolved as 'light' | 'dark');
       }
     };
     mq.addEventListener('change', onChange);
     return () => mq.removeEventListener('change', onChange);
   }, [theme]);
 
-  return <ThemeContext.Provider value={{ theme, setTheme, currentTheme }}>{children}</ThemeContext.Provider>;
+  return <ThemeContext.Provider value={{ theme, setTheme }}>{children}</ThemeContext.Provider>;
 }
 
 // ====== 组件列表 ======
@@ -670,7 +666,6 @@ function AppLayout() {
               <Dashboard
                 serverInfo={serverInfo}
                 connectedCount={connectedCount}
-                devices={devices}
                 pairing={pairing}
                 setPairing={setPairing}
                 pairingSuccess={pairingSuccess}
