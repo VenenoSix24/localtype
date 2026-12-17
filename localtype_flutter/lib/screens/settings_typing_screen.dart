@@ -30,13 +30,13 @@ class SettingsTypingScreen extends StatelessWidget {
                 children: [
                   RadioListTile<String>(
                     title: Text('Unicode（推荐）'),
-                    subtitle: Text('直接模拟键盘输入，不影响剪贴板'),
+                    subtitle: Text('不占用剪贴板'),
                     value: 'unicode',
                   ),
                   Divider(height: 1, indent: 16, endIndent: 16),
                   RadioListTile<String>(
                     title: Text('剪贴板粘贴'),
-                    subtitle: Text('通过 Ctrl+V / Cmd+V 粘贴'),
+                    subtitle: Text('粘贴输入'),
                     value: 'clipboard',
                   ),
                 ],
@@ -66,7 +66,7 @@ class SettingsTypingScreen extends StatelessWidget {
                 ListTile(
                   leading: const Icon(Icons.history_rounded),
                   title: const Text('清除发送历史'),
-                  subtitle: const Text('清空键盘页面的所有消息记录'),
+                  subtitle: const Text('清空聊天记录'),
                   onTap: () => _showClearHistoryDialog(context, provider),
                 ),
               ],
@@ -96,7 +96,7 @@ class SettingsTypingScreen extends StatelessWidget {
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('清空历史'),
-        content: const Text('确定要清空所有发送历史记录吗？此操作不可撤销。'),
+        content: const Text('确定清空所有聊天记录？'),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx),

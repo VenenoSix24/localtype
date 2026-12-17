@@ -3,8 +3,6 @@ import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import '../providers/local_type_provider.dart';
 
-/// 键盘页面 (聊天流模式)
-/// V1.2.1: 细节优化与交互增强
 class InputScreen extends StatefulWidget {
   const InputScreen({super.key});
 
@@ -70,10 +68,9 @@ class _InputScreenState extends State<InputScreen> {
             behavior: SnackBarBehavior.floating,
             duration: const Duration(seconds: 2),
             width: 220,
-            margin: null, // width 设置后 margin 需处理
+            margin: null,
             shape:
                 RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-            // 提示：如果要避开键盘/输入框，可以使用 bottom margin 配合 floating
           ),
         );
         break;
@@ -197,14 +194,14 @@ class _InputScreenState extends State<InputScreen> {
                   ),
                   const SizedBox(width: 8),
                 ],
-                surfaceTintColor: Colors.transparent, // 防止滚动变色
+                surfaceTintColor: Colors.transparent,
                 backgroundColor: theme.colorScheme.surface,
               )
             : AppBar(
                 key: const ValueKey('normal_appbar'),
                 centerTitle: true,
                 backgroundColor: theme.colorScheme.surface,
-                surfaceTintColor: Colors.transparent, // 防止滚动变色
+                surfaceTintColor: Colors.transparent,
                 elevation: 0,
                 scrolledUnderElevation: 1,
                 title: Column(
@@ -281,14 +278,13 @@ class _InputScreenState extends State<InputScreen> {
   Widget _buildInputSection(
       BuildContext context, LocalTypeProvider provider, ThemeData theme) {
     return Container(
-      padding: const EdgeInsets.all(16), // 上下左右边距统一为 16px
+      padding: const EdgeInsets.all(16),
       color: Colors.transparent,
       child: SafeArea(
         child: Column(
           mainAxisSize: MainAxisSize.min,
           mainAxisAlignment: MainAxisAlignment.end,
           children: [
-            // 带有动画的垂直弹出菜单 (现在作为 Column 的一部分，解决点击和遮挡问题)
             AnimatedSwitcher(
               duration: const Duration(milliseconds: 350),
               reverseDuration: const Duration(milliseconds: 200),
@@ -314,7 +310,6 @@ class _InputScreenState extends State<InputScreen> {
                   : const SizedBox.shrink(),
             ),
 
-            // 通体圆角输入框 (TG 风格)
             Container(
               decoration: BoxDecoration(
                 color: theme.brightness == Brightness.light
@@ -351,8 +346,8 @@ class _InputScreenState extends State<InputScreen> {
                     style: IconButton.styleFrom(
                       backgroundColor: _showPhrases
                           ? theme.colorScheme.primary.withValues(alpha: 0.1)
-                          : Color.lerp(theme.colorScheme.primary, Colors.white,
-                              0.15), // 与气泡同步提亮
+                          : Color.lerp(
+                              theme.colorScheme.primary, Colors.white, 0.15),
                       minimumSize: const Size(40, 40),
                       padding: EdgeInsets.zero,
                     ),
@@ -392,7 +387,7 @@ class _InputScreenState extends State<InputScreen> {
                         enabledBorder: InputBorder.none,
                         focusedBorder: InputBorder.none,
                         contentPadding: EdgeInsets.fromLTRB(12, 12, 12, 12),
-                        fillColor: Colors.transparent, // 背景与胶囊背景合一
+                        fillColor: Colors.transparent,
                         filled: true,
                       ),
                       style: const TextStyle(fontSize: 16),
@@ -411,8 +406,8 @@ class _InputScreenState extends State<InputScreen> {
                     icon: const Icon(Icons.send_rounded, size: 20),
                     color: theme.colorScheme.onPrimary,
                     style: IconButton.styleFrom(
-                      backgroundColor: Color.lerp(theme.colorScheme.primary,
-                          Colors.white, 0.15), // 与气泡同步提亮
+                      backgroundColor: Color.lerp(
+                          theme.colorScheme.primary, Colors.white, 0.15),
                       minimumSize: const Size(40, 40),
                       padding: EdgeInsets.zero,
                     ),
@@ -791,8 +786,6 @@ class _ChatBubbleState extends State<_ChatBubble> {
     }
 
     final isThemeColor = widget.provider.bubbleColorType == 'primary';
-
-    // 提亮并保持鲜艳度的逻辑
     final vibrantThemeColor =
         Color.lerp(theme.colorScheme.primary, Colors.white, 0.15)!;
 
@@ -807,7 +800,7 @@ class _ChatBubbleState extends State<_ChatBubble> {
     final contentColor = widget.isSelected
         ? theme.colorScheme.onPrimaryContainer
         : isThemeColor
-            ? theme.colorScheme.onPrimary // 提亮 15% 依然属于深色，白色文字更鲜艳
+            ? theme.colorScheme.onPrimary
             : theme.colorScheme.onSurface;
 
     final metadataColor = contentColor.withValues(alpha: 0.7);
@@ -823,11 +816,10 @@ class _ChatBubbleState extends State<_ChatBubble> {
           duration: const Duration(milliseconds: 250),
           curve: Curves.easeInOutCubic,
           padding: EdgeInsets.only(
-              left: widget.isSelectionMode ? 42 : 16, right: 16), // 稍微增加间距给勾选框
+              left: widget.isSelectionMode ? 42 : 16, right: 16),
           child: Stack(
             clipBehavior: Clip.none,
             children: [
-              // 左侧勾选框 (TG 风格)
               if (widget.isSelectionMode)
                 Positioned(
                   left: -34,
@@ -853,15 +845,13 @@ class _ChatBubbleState extends State<_ChatBubble> {
                   duration: const Duration(milliseconds: 250),
                   curve: Curves.easeInOutCubic,
                   margin: EdgeInsets.only(
-                      left: widget.isSelectionMode
-                          ? 18
-                          : 44), // 重要：减少 margin 以补偿 padding 的增加，保持总宽度稳定
+                      left: widget.isSelectionMode ? 18 : 44),
                   child: GestureDetector(
                     onTapDown: (_) => setState(() => _isPressed = true),
                     onTapCancel: () => setState(() => _isPressed = false),
                     onTapUp: (_) => setState(() => _isPressed = false),
                     child: AnimatedScale(
-                      scale: _isPressed ? 0.98 : 1.0, // 减小缩放幅度，使其更稳重
+                      scale: _isPressed ? 0.98 : 1.0,
                       duration: const Duration(milliseconds: 100),
                       child: Container(
                         padding: const EdgeInsets.symmetric(
