@@ -596,7 +596,6 @@ async fn accept_connection<S>(
                                         break;
                                     }
                                 }
-                                ClientMessage::Pong => {}
                                 ClientMessage::RequestPairing {
                                     device_name,
                                     device_id,
@@ -743,9 +742,6 @@ async fn accept_connection<S>(
                                         let _ = ws_write.send(Message::Text(response)).await;
                                     }
                                 }
-                                ClientMessage::Reset => {
-                                    info!("状态重置");
-                                }
                             },
                             Err(e) => error!("JSON 解析错误: {}", e),
                         }
@@ -810,7 +806,6 @@ async fn accept_connection<S>(
 #[serde(tag = "type", rename_all = "lowercase")]
 enum ClientMessage {
     Ping,
-    Pong,
     RequestPairing {
         device_name: String,
         device_id: String,
@@ -832,7 +827,6 @@ enum ClientMessage {
         method: Option<String>,
         msg_id: Option<String>,
     },
-    Reset,
     Unpair,
 }
 

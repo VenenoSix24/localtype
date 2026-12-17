@@ -76,11 +76,6 @@ class UpdateService {
     await prefs.setString(_skipVersionKey, version);
   }
 
-  static Future<void> clearSkippedVersion() async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.remove(_skipVersionKey);
-  }
-
   static String _findApkUrl(List<dynamic> assets) {
     for (final arch in ['arm64-v8a', 'armeabi-v7a', 'x86_64']) {
       final match = assets.firstWhere(

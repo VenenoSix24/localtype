@@ -611,10 +611,6 @@ class LocalTypeProvider extends ChangeNotifier with WidgetsBindingObserver {
     notifyListeners();
   }
 
-  Future<void> discoverDevices() async {
-    await startDeviceDiscovery();
-  }
-
   // ==================== 连接逻辑 ====================
 
   Future<void> connect(String ip, {bool isRetry = false}) async {
@@ -692,8 +688,6 @@ class LocalTypeProvider extends ChangeNotifier with WidgetsBindingObserver {
       }
       // 兼容旧版或无 ID 场景，尝试使用 IP 作为临时 key
       matchedToken ??= _tokens[ip];
-      // 兼容从旧版本升级的情况
-      matchedToken ??= _tokens['legacy_key'];
 
       _addSystemMessage('已连接到 $_remoteServerName');
 
