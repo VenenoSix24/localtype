@@ -1,0 +1,89 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main, beta]
+  push:
+    branches: [main, beta]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  desktop-frontend:
+    name: Desktop Frontend
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: localtype_desktop
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: localtype_desktop/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck and build
+        run: npm run build
+
+  desktop-rust:
+    name: Desktop Rust
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libxdo-dev
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: localtype_desktop/src-tauri
+
+      - name: Prepare frontendDist placeholder
+        run: mkdir -p localtype_desktop/dist
+
+      - name: Check and test Rust backend
+        working-directory: localtype_desktop/src-tauri
+        run: |
+          cargo check --all-targets
+          cargo test
+
+  flutter-mobile:
+    name: Flutter Mobile
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: localtype_flutter
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.x'
+          channel: stable
+          cache: true
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Analyze Dart code
+        run: flutter analyze
+
+      - name: Run unit tests
+        run: |
+          if [ -d test ]; then
+            flutter test
+          fi
