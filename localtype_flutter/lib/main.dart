@@ -245,13 +245,14 @@ class _PairingCodeDialogState extends State<_PairingCodeDialog> {
   final TextEditingController _codeController = TextEditingController();
   String? _errorText;
   bool _submitting = false;
+  bool _closed = false;
 
   @override
   void initState() {
     super.initState();
     widget.provider.addListener(_onProviderChanged);
     widget.provider.onPairingError = (msg) {
-      if (!mounted) return;
+      if (_closed || !mounted) return;
       setState(() {
         _submitting = false;
         _errorText = msg;
@@ -268,12 +269,22 @@ class _PairingCodeDialogState extends State<_PairingCodeDialog> {
     super.dispose();
   }
 
+  void _closeDialog() {
+    if (_closed || !mounted) return;
+    _closed = true;
+    widget.provider.removeListener(_onProviderChanged);
+    widget.provider.onPairingError = null;
+    if (ModalRoute.of(context)?.isCurrent ?? false) {
+      Navigator.of(context).pop();
+    }
+  }
+
   void _onProviderChanged() {
-    if (!mounted) return;
+    if (_closed || !mounted) return;
     final done = widget.provider.authStatus == AuthStatus.authenticated ||
         widget.provider.status != ConnectionStatus.connected;
     if (done) {
-      Navigator.of(context).pop();
+      _closeDialog();
     }
   }
 
@@ -347,7 +358,7 @@ class _PairingCodeDialogState extends State<_PairingCodeDialog> {
       actions: [
         TextButton(
           onPressed: () {
-            Navigator.pop(context);
+            _closeDialog();
             widget.provider.disconnect();
           },
           child: const Text('取消'),

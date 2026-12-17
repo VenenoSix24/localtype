@@ -155,11 +155,56 @@ fn validate_device_name(name: &str) -> Result<String, String> {
 }
 
 fn format_bind_error(port: u16, err: &std::io::Error) -> String {
-    if err.kind() == std::io::ErrorKind::AddrInUse {
-        format!("端口 {} 已被占用，请在设置中更换端口或关闭占用程序", port)
+    if matches!(
+        err.kind(),
+        std::io::ErrorKind::AddrInUse | std::io::ErrorKind::PermissionDenied
+    ) {
+        format!("端口 {} 已被占用或不可用，请在设置中更换端口或关闭占用程序", port)
     } else {
         format!("端口 {} 启动失败: {}", port, err)
     }
+}
+
+#[cfg(windows)]
+async fn bind_wss_listener(port: u16) -> std::io::Result<TcpListener> {
+    use std::os::windows::io::AsRawSocket;
+
+    const SOL_SOCKET: i32 = 0xffff;
+    const SO_EXCLUSIVEADDRUSE: i32 = !0x0004_i32;
+
+    #[link(name = "ws2_32")]
+    extern "system" {
+        fn setsockopt(
+            s: usize,
+            level: i32,
+            optname: i32,
+            optval: *const u8,
+            optlen: i32,
+        ) -> i32;
+    }
+
+    let socket = tokio::net::TcpSocket::new_v4()?;
+    let exclusive: i32 = 1;
+    let res = unsafe {
+        setsockopt(
+            socket.as_raw_socket() as usize,
+            SOL_SOCKET,
+            SO_EXCLUSIVEADDRUSE,
+            (&exclusive as *const i32).cast::<u8>(),
+            std::mem::size_of::<i32>() as i32,
+        )
+    };
+    if res != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let addr: SocketAddr = format!("0.0.0.0:{}", port).parse().unwrap();
+    socket.bind(addr)?;
+    socket.listen(1024)
+}
+
+#[cfg(not(windows))]
+async fn bind_wss_listener(port: u16) -> std::io::Result<TcpListener> {
+    TcpListener::bind(format!("0.0.0.0:{}", port)).await
 }
 
 // ====== Tauri Commands ======
@@ -648,7 +693,7 @@ pub fn run() {
                     });
 
                     let mut current_port = state.config.lock().unwrap().port;
-                    let mut listener = match TcpListener::bind(format!("0.0.0.0:{}", current_port)).await {
+                    let mut listener = match bind_wss_listener(current_port).await {
                         Ok(l) => {
                             info!("WSS 监听: 0.0.0.0:{}", current_port);
                             let status = state.set_runtime_status(true, current_port, None);
@@ -713,12 +758,13 @@ pub fn run() {
                                     continue;
                                 }
 
-                                match TcpListener::bind(format!("0.0.0.0:{}", req.port)).await {
+                                match bind_wss_listener(req.port).await {
                                     Ok(new_listener) => {
                                         listener = Some(new_listener);
                                         current_port = req.port;
                                         info!("WSS 监听切换至: 0.0.0.0:{}", current_port);
                                         let status = state.set_runtime_status(true, current_port, None);
+                                        state.notify_port_changed(current_port);
                                         let _ = app_handle.emit("server-state-changed", status);
                                         let _ = app_handle.emit("status-changed", StatusPayload {
                                             text: format!("服务已切换至端口 {}", current_port),
@@ -831,6 +877,7 @@ async fn accept_connection<S>(
     info!("WebSocket 已建立: {}", addr);
     let (mut ws_write, mut ws_read) = ws_stream.split();
     let mut authenticated_device_id: Option<String> = None;
+    let mut pending_pairing_device_id: Option<String> = None;
     let (tx, mut rx) = mpsc::unbounded_channel::<String>();
     let session_id = state.next_session_id();
 
@@ -867,6 +914,8 @@ async fn accept_connection<S>(
                                     info!("配对请求: {} ({})", device_name, device_id);
 
                                     let code = state.generate_pairing_code(&device_id);
+                                    pending_pairing_device_id = Some(device_id.clone());
+                                    state.register_pending_pairing(&device_id, tx.clone());
                                     show_main_window(&app_handle);
 
                                     let _ = app_handle.emit(
@@ -899,6 +948,8 @@ async fn accept_connection<S>(
                                 } => match state.verify_pairing_code(&device_id, &code, &device_name, os.clone()) {
                                     Ok(token) => {
                                         info!("配对成功: {}", device_name);
+                                        state.unregister_pending_pairing(&device_id);
+                                        pending_pairing_device_id = None;
                                         authenticated_device_id = Some(device_id.clone());
 
                                         if let Some(os_val) = os {
@@ -1019,6 +1070,7 @@ async fn accept_connection<S>(
                                         let response =
                                             serde_json::to_string(&ServerResponse::Unpaired).unwrap();
                                         let _ = ws_write.send(Message::Text(response)).await;
+                                        let _ = ws_write.close().await;
                                         break;
                                     }
                                 }
@@ -1107,9 +1159,30 @@ async fn accept_connection<S>(
                         info!("收到内部指令: 解除配对，关闭连接");
                         let response = serde_json::to_string(&ServerResponse::Unpaired).unwrap();
                         let _ = ws_write.send(Message::Text(response)).await;
+                        let _ = ws_write.close().await;
+                        break;
+                    } else if ctrl_text == "pairing_cancelled" {
+                        info!("收到内部指令: 取消配对");
+                        let response = serde_json::to_string(&ServerResponse::Error {
+                            message: "电脑端已取消配对".to_string(),
+                        })
+                        .unwrap();
+                        let _ = ws_write.send(Message::Text(response)).await;
+                        let _ = ws_write.close().await;
+                        break;
+                    } else if let Some(port_str) = ctrl_text.strip_prefix("port_changed:") {
+                        if let Ok(new_port) = port_str.parse::<u16>() {
+                            info!("收到内部指令: 端口切换至 {}", new_port);
+                            let response =
+                                serde_json::to_string(&ServerResponse::PortChanged { port: new_port })
+                                    .unwrap();
+                            let _ = ws_write.send(Message::Text(response)).await;
+                            let _ = ws_write.close().await;
+                        }
                         break;
                     } else if ctrl_text == "kick" {
                         info!("收到内部指令: 踢出旧会话，保留配对信息");
+                        let _ = ws_write.close().await;
                         break;
                     }
                 } else {
@@ -1117,6 +1190,10 @@ async fn accept_connection<S>(
                 }
             }
         }
+    }
+
+    if let Some(pid) = &pending_pairing_device_id {
+        state.unregister_pending_pairing(pid);
     }
 
     let (active_count, remaining_name) = if let Some(did) = &authenticated_device_id {
@@ -1203,6 +1280,9 @@ enum ServerResponse {
     },
     AuthFailed,
     Unpaired,
+    PortChanged {
+        port: u16,
+    },
     Ack {
         msg_id: String,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -1368,5 +1448,13 @@ mod tests {
             find_download_url_for(&assets, "windows", "x86"),
             "https://example.com/win32.exe"
         );
+    }
+
+    #[test]
+    fn formats_port_bind_errors() {
+        let in_use = std::io::Error::new(std::io::ErrorKind::AddrInUse, "in use");
+        let denied = std::io::Error::new(std::io::ErrorKind::PermissionDenied, "denied");
+        assert!(format_bind_error(8765, &in_use).contains("8765"));
+        assert!(format_bind_error(8765, &denied).contains("已被占用或不可用"));
     }
 }

@@ -200,6 +200,91 @@ class LocalTypeProvider extends ChangeNotifier with WidgetsBindingObserver {
   String? get updateError => _updateError;
   bool get isCheckingUpdate => _isCheckingUpdate;
 
+  static bool isQuickCodeInput(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return false;
+    final host = trimmed.contains(':') ? trimmed.split(':').first.trim() : trimmed;
+    return host.startsWith('#') || RegExp(r'^\d{1,3}$').hasMatch(host);
+  }
+
+  static ({String ip, int port})? parseAddressOrCode(
+    String raw, {
+    String? subnetPrefix,
+    int fallbackPort = defaultPort,
+  }) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return null;
+
+    String host = trimmed;
+    int port = fallbackPort;
+
+    if (trimmed.contains(':')) {
+      final parts = trimmed.split(':');
+      if (parts.length != 2) return null;
+      host = parts[0].trim();
+      final parsedPort = int.tryParse(parts[1].trim());
+      if (parsedPort == null || parsedPort < 1024 || parsedPort > 65535) {
+        return null;
+      }
+      port = parsedPort;
+    }
+
+    if (host.isEmpty || host.contains(RegExp(r'\s'))) return null;
+    if (port < 1024 || port > 65535) return null;
+
+    final isExplicitCode = host.startsWith('#');
+    final codeBody = isExplicitCode ? host.substring(1).trim() : host;
+    if (isExplicitCode || RegExp(r'^\d{1,3}$').hasMatch(codeBody)) {
+      final octet = int.tryParse(codeBody);
+      if (octet == null || octet < 0 || octet > 255) return null;
+      final prefix = subnetPrefix?.trim() ?? '';
+      if (prefix.isEmpty) return null;
+      final normalized = prefix.endsWith('.') ? prefix : '$prefix.';
+      return (ip: '$normalized$octet', port: port);
+    }
+
+    return (ip: host, port: port);
+  }
+
+  Future<String?> detectLocalSubnet() async {
+    try {
+      final interfaces = await NetworkInterface.list(
+        includeLinkLocal: false,
+        type: InternetAddressType.IPv4,
+      );
+      const skipPrefixes = [
+        'tun',
+        'utun',
+        'ppp',
+        'rmnet',
+        'ccmni',
+        'dummy',
+        'lo',
+        'docker',
+        'br-',
+      ];
+      String? fallback;
+      for (final iface in interfaces) {
+        final name = iface.name.toLowerCase();
+        if (skipPrefixes.any((p) => name.startsWith(p))) continue;
+        for (final addr in iface.addresses) {
+          final parts = addr.address.split('.');
+          if (parts.length != 4) continue;
+          final prefix = '${parts[0]}.${parts[1]}.${parts[2]}.';
+          if (name.startsWith('wlan') ||
+              name.startsWith('en') ||
+              name.startsWith('wifi')) {
+            return prefix;
+          }
+          fallback ??= prefix;
+        }
+      }
+      return fallback;
+    } catch (_) {
+      return null;
+    }
+  }
+
   static ({String ip, int port})? parseHostAndPort(String raw,
       {int fallbackPort = defaultPort}) {
     final trimmed = raw.trim();
@@ -441,23 +526,6 @@ class LocalTypeProvider extends ChangeNotifier with WidgetsBindingObserver {
     return _pairedDevices.indexWhere((d) => d.ip == ip);
   }
 
-  Future<void> toggleFavorite(
-    String ip,
-    String name,
-    String? os,
-    String? serverId, {
-    int port = defaultPort,
-  }) async {
-    final isSaved = _findPairedIndex(ip, serverId: serverId) != -1;
-    if (isSaved) {
-      await removePairedDevice(ip, serverId: serverId);
-      addLog('已从收藏库移除: $name');
-    } else {
-      await _savePairedDevice(ip, name, os, serverId, port: port);
-      addLog('已加入收藏库: $name');
-    }
-  }
-
   Future<void> _savePairedDevice(
     String ip,
     String name,
@@ -512,6 +580,11 @@ class LocalTypeProvider extends ChangeNotifier with WidgetsBindingObserver {
 
   Future<void> unpairDevice(String ip, {String? serverId}) async {
     try {
+      final idx = _findPairedIndex(ip, serverId: serverId);
+      final targetPort = idx != -1 ? _pairedDevices[idx].port : defaultPort;
+      final savedToken =
+          (serverId != null ? _tokens[serverId] : null) ?? _tokens[ip];
+
       _pairedDevices.removeWhere(
           (d) => d.ip == ip || (serverId != null && d.serverId == serverId));
       if (serverId != null) _tokens.remove(serverId);
@@ -527,13 +600,50 @@ class LocalTypeProvider extends ChangeNotifier with WidgetsBindingObserver {
         if (_channel != null) {
           try {
             _channel!.sink.add(jsonEncode({'type': 'unpair'}));
-            await Future.delayed(const Duration(milliseconds: 100));
+            await Future.delayed(const Duration(milliseconds: 120));
           } catch (_) {}
         }
         disconnect();
+      } else if (savedToken != null && _deviceId != null) {
+        unawaited(_sendRemoteUnpair(ip, targetPort, savedToken));
       }
     } catch (e) {
       addLog('解除配对失败: $e');
+    }
+  }
+
+  Future<void> _sendRemoteUnpair(String ip, int port, String token) async {
+    final client = HttpClient()
+      ..badCertificateCallback =
+          ((X509Certificate cert, String host, int port) => true)
+      ..connectionTimeout = const Duration(seconds: 2);
+    WebSocket? ws;
+    try {
+      ws = await WebSocket.connect('wss://$ip:$port', customClient: client)
+          .timeout(const Duration(seconds: 2));
+      ws.add(jsonEncode({
+        'type': 'auth',
+        'device_id': _deviceId,
+        'token': token,
+        'os': Platform.operatingSystem,
+      }));
+      await for (final raw in ws.timeout(const Duration(seconds: 2))) {
+        final decoded = jsonDecode(raw as String) as Map<String, dynamic>;
+        final type = decoded['type'];
+        if (type == 'authsuccess') {
+          ws.add(jsonEncode({'type': 'unpair'}));
+          await Future.delayed(const Duration(milliseconds: 120));
+          break;
+        } else if (type == 'authfailed' || type == 'unpaired') {
+          break;
+        }
+      }
+    } catch (_) {
+    } finally {
+      try {
+        await ws?.close();
+      } catch (_) {}
+      client.close(force: true);
     }
   }
 
@@ -558,14 +668,6 @@ class LocalTypeProvider extends ChangeNotifier with WidgetsBindingObserver {
       }
       notifyListeners();
     }
-  }
-
-  Future<void> removePairedDevice(String ip, {String? serverId}) async {
-    _pairedDevices.removeWhere((d) =>
-        serverId != null && serverId.isNotEmpty
-            ? d.serverId == serverId
-            : d.ip == ip);
-    await _persistPairedDevices();
   }
 
   String _getTodayKey() {
@@ -724,6 +826,15 @@ class LocalTypeProvider extends ChangeNotifier with WidgetsBindingObserver {
                 device.serverId,
                 port: device.port,
               );
+              final isTarget = (_remoteServerId != null &&
+                      _remoteServerId == device.serverId) ||
+                  _lastConnectedIp == p.ip;
+              if (isTarget &&
+                  (_status == ConnectionStatus.error ||
+                      _status == ConnectionStatus.connecting)) {
+                _lastConnectedIp = device.ip;
+                _lastConnectedPort = device.port;
+              }
             }
           }
         } catch (err) {
@@ -772,8 +883,15 @@ class LocalTypeProvider extends ChangeNotifier with WidgetsBindingObserver {
         _lastConnectedPort == targetPort) {
       return;
     }
-    if (_status == ConnectionStatus.connecting && !isRetry) {
+    if (_status == ConnectionStatus.connecting &&
+        !isRetry &&
+        _lastConnectedIp == ip &&
+        _lastConnectedPort == targetPort) {
       return;
+    }
+
+    if (_reconnectAttempts == 1 && !_isScanning) {
+      unawaited(startDeviceDiscovery());
     }
 
     _reconnectTimer?.cancel();
@@ -1020,25 +1138,32 @@ class LocalTypeProvider extends ChangeNotifier with WidgetsBindingObserver {
           break;
         case 'authfailed':
           addLog('认证失败，令牌已失效或设备已被移除');
-          if (_remoteServerId != null) {
-            _tokens.remove(_remoteServerId);
-          }
-          if (_lastConnectedIp != null) {
-            _tokens.remove(_lastConnectedIp);
-          }
-          await _saveTokens();
+          await _clearRemotePairing(_remoteServerId, _lastConnectedIp);
           disconnect();
           break;
         case 'unpaired':
           _addSystemMessage('连接已撤销或已解除配对');
-          if (_remoteServerId != null) {
-            _tokens.remove(_remoteServerId);
-          }
-          if (_lastConnectedIp != null) {
-            _tokens.remove(_lastConnectedIp);
-          }
-          await _saveTokens();
+          await _clearRemotePairing(_remoteServerId, _lastConnectedIp);
           disconnect();
+          break;
+        case 'portchanged':
+          final rawPort = msg['port'];
+          final newPort = rawPort is int ? rawPort : int.tryParse('$rawPort');
+          final targetIp = _lastConnectedIp;
+          final targetServerId = _remoteServerId;
+          if (newPort != null &&
+              newPort >= 1024 &&
+              newPort <= 65535 &&
+              targetIp != null) {
+            addLog('电脑端端口已切换至 $newPort，正在重新连接...');
+            final idx = _findPairedIndex(targetIp, serverId: targetServerId);
+            if (idx != -1) {
+              _pairedDevices[idx] =
+                  _pairedDevices[idx].copyWith(port: newPort);
+              await _persistPairedDevices();
+            }
+            await connect(targetIp, port: newPort);
+          }
           break;
         case 'ack':
           final msgId = msg['msg_id'];
@@ -1100,6 +1225,20 @@ class LocalTypeProvider extends ChangeNotifier with WidgetsBindingObserver {
       'code': code,
       'os': Platform.operatingSystem
     }));
+  }
+
+  Future<void> _clearRemotePairing(String? serverId, String? ip) async {
+    if (serverId != null && serverId.isNotEmpty) {
+      _tokens.remove(serverId);
+    }
+    if (ip != null && ip.isNotEmpty) {
+      _tokens.remove(ip);
+    }
+    _pairedDevices.removeWhere((d) =>
+        (serverId != null && serverId.isNotEmpty && d.serverId == serverId) ||
+        (ip != null && ip.isNotEmpty && d.ip == ip));
+    await _saveTokens();
+    await _persistPairedDevices();
   }
 
   Future<void> _saveToken(String key, String token) async {
@@ -1189,6 +1328,10 @@ class LocalTypeProvider extends ChangeNotifier with WidgetsBindingObserver {
     final delay = Duration(seconds: baseDelay, milliseconds: jitterMs);
     addLog('将在 ${baseDelay}s 后重连...');
 
+    if (_reconnectAttempts == 1 && !_isScanning) {
+      unawaited(startDeviceDiscovery());
+    }
+
     _reconnectTimer?.cancel();
     _reconnectTimer = Timer(delay, () {
       if (_lastConnectedIp == null) return;
@@ -1198,6 +1341,10 @@ class LocalTypeProvider extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   void _stopReconnect() {
+    if (_reconnectAttempts == 1 && !_isScanning) {
+      unawaited(startDeviceDiscovery());
+    }
+
     _reconnectTimer?.cancel();
     _reconnectTimer = null;
   }
