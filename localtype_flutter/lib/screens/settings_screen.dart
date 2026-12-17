@@ -69,7 +69,11 @@ class SettingsScreen extends StatelessWidget {
               await provider.checkForUpdate();
               if (!context.mounted) return;
               final info = provider.updateInfo;
-              if (info != null && info.available) {
+              if (provider.updateError != null) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(content: Text('检查更新失败，请检查网络')),
+                );
+              } else if (info != null && info.available) {
                 showUpdateDialog(context, provider, info);
               } else {
                 ScaffoldMessenger.of(context).showSnackBar(
@@ -86,7 +90,10 @@ class SettingsScreen extends StatelessWidget {
             subtitle: '在 GitHub 上查看本项目源码',
             color: Colors.indigo,
             onTap: () {
-              launchUrl(Uri.parse('https://github.com/VenenoSix24/localtype'));
+              launchUrl(
+                Uri.parse('https://github.com/VenenoSix24/localtype'),
+                mode: LaunchMode.externalApplication,
+              );
             },
           ),
           const SizedBox(height: 48),

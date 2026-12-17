@@ -1,11 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
+
 import '../providers/local_type_provider.dart';
 
-/// 连接页面 —— 连接中心
-/// 顶部：状态面板
-/// 底部：附近和已保存的设备（卡片样式）
 class ConnectionScreen extends StatefulWidget {
   const ConnectionScreen({super.key});
 
@@ -25,11 +23,7 @@ class _ConnectionScreenState extends State<ConnectionScreen>
       duration: const Duration(seconds: 1),
     );
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      final provider = Provider.of<LocalTypeProvider>(context, listen: false);
-      provider.onPairingRequired = (msg) {
-        _showPairingDialog(context);
-      };
-      // 自动开始扫描
+      if (!mounted) return;
       _startScan();
     });
   }
@@ -47,78 +41,26 @@ class _ConnectionScreenState extends State<ConnectionScreen>
     }
   }
 
-  void _showPairingDialog(BuildContext context) {
-    final TextEditingController codeController = TextEditingController();
-    showDialog(
-      context: context,
-      barrierDismissible: false,
-      builder: (ctx) {
-        final theme = Theme.of(ctx);
-        return AlertDialog(
-          shape:
-              RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
-          icon: Icon(Icons.lock_outline,
-              size: 40, color: theme.colorScheme.primary),
-          title: const Text('设备配对'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(
-                '请输入电脑端弹窗中显示的 6 位验证码',
-                style: theme.textTheme.bodyMedium?.copyWith(
-                  color: theme.colorScheme.onSurfaceVariant,
-                ),
-                textAlign: TextAlign.center,
-              ),
-              const SizedBox(height: 24),
-              TextField(
-                controller: codeController,
-                keyboardType: TextInputType.number,
-                textAlign: TextAlign.center,
-                maxLength: 6,
-                style: const TextStyle(
-                    fontSize: 28,
-                    letterSpacing: 12,
-                    fontWeight: FontWeight.bold),
-                decoration: InputDecoration(
-                  counterText: '',
-                  filled: true,
-                  fillColor: theme.colorScheme.surfaceContainerHighest,
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(16),
-                    borderSide: BorderSide.none,
-                  ),
-                  contentPadding:
-                      const EdgeInsets.symmetric(vertical: 20, horizontal: 16),
-                ),
-                inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-              ),
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () {
-                Navigator.pop(ctx);
-                Provider.of<LocalTypeProvider>(context, listen: false)
-                    .disconnect();
-              },
-              child: const Text('取消'),
-            ),
-            FilledButton(
-              onPressed: () {
-                final code = codeController.text.trim();
-                if (code.isNotEmpty) {
-                  Navigator.pop(ctx);
-                  Provider.of<LocalTypeProvider>(context, listen: false)
-                      .submitPairingCode(code);
-                }
-              },
-              child: const Text('确认'),
-            ),
-          ],
-        );
-      },
-    );
+  bool _isSameDevice(DiscoveredDevice a, DiscoveredDevice b) {
+    if (a.serverId != null &&
+        a.serverId!.isNotEmpty &&
+        b.serverId != null &&
+        b.serverId!.isNotEmpty) {
+      return a.serverId == b.serverId;
+    }
+    return a.ip == b.ip && a.port == b.port;
+  }
+
+  bool _isDeviceConnected(LocalTypeProvider provider, DiscoveredDevice device) {
+    if (provider.status != ConnectionStatus.connected) return false;
+    if (device.serverId != null &&
+        device.serverId!.isNotEmpty &&
+        provider.remoteServerId != null &&
+        provider.remoteServerId!.isNotEmpty) {
+      return device.serverId == provider.remoteServerId;
+    }
+    return provider.connectedIp == device.ip &&
+        provider.connectedPort == device.port;
   }
 
   @override
@@ -133,7 +75,8 @@ class _ConnectionScreenState extends State<ConnectionScreen>
         title: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(Icons.sensors_rounded, size: 22, color: theme.colorScheme.primary),
+            Icon(Icons.sensors_rounded,
+                size: 22, color: theme.colorScheme.primary),
             const SizedBox(width: 8),
             const Text('连接'),
           ],
@@ -141,12 +84,9 @@ class _ConnectionScreenState extends State<ConnectionScreen>
       ),
       body: CustomScrollView(
         slivers: [
-          // 顶部：状态面板
           SliverToBoxAdapter(
             child: _buildStatusPanel(provider, theme, isConnected),
           ),
-
-          // 列表标题
           SliverToBoxAdapter(
             child: Padding(
               padding: const EdgeInsets.fromLTRB(20, 24, 20, 8),
@@ -171,7 +111,6 @@ class _ConnectionScreenState extends State<ConnectionScreen>
                     icon: AnimatedBuilder(
                       animation: _rotationController,
                       builder: (context, child) {
-                        // 当开始扫描时，如果动画没在运行，则启动
                         if (provider.isScanning &&
                             !_rotationController.isAnimating) {
                           _rotationController.repeat();
@@ -192,11 +131,7 @@ class _ConnectionScreenState extends State<ConnectionScreen>
               ),
             ),
           ),
-
-          // 设备列表
           ..._buildDeviceSlivers(provider, theme),
-
-          // 手动输入入口页脚
           SliverToBoxAdapter(
             child: Padding(
               padding: const EdgeInsets.only(top: 12, bottom: 40),
@@ -228,7 +163,12 @@ class _ConnectionScreenState extends State<ConnectionScreen>
           : '正在连接...';
     } else if (provider.status == ConnectionStatus.error) {
       statusText = '连接失败，准备重连...';
+    } else if (provider.status == ConnectionStatus.connected &&
+        provider.authStatus == AuthStatus.pairingRequired) {
+      statusText = '等待配对...';
     }
+
+    final showActionBtn = provider.status != ConnectionStatus.disconnected;
 
     return Padding(
       padding: const EdgeInsets.all(20),
@@ -266,7 +206,7 @@ class _ConnectionScreenState extends State<ConnectionScreen>
                       fontWeight: FontWeight.bold, color: statusColor),
                 ),
                 const Spacer(),
-                if (provider.remoteServerName != null)
+                if (showActionBtn)
                   TextButton(
                     onPressed: provider.disconnect,
                     style: TextButton.styleFrom(
@@ -276,7 +216,8 @@ class _ConnectionScreenState extends State<ConnectionScreen>
                       foregroundColor: theme.colorScheme.error,
                     ),
                     child: Text(
-                        provider.status == ConnectionStatus.connecting
+                        provider.status == ConnectionStatus.connecting ||
+                                provider.status == ConnectionStatus.error
                             ? '取消'
                             : '断开连接',
                         style: const TextStyle(fontSize: 12)),
@@ -287,8 +228,8 @@ class _ConnectionScreenState extends State<ConnectionScreen>
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceAround,
               children: [
-                _buildStatusItem(theme, Icons.wifi_rounded, '对方 IP',
-                    provider.connectedIp ?? '未检测'),
+                _buildStatusItem(theme, Icons.wifi_rounded, '对方地址',
+                    provider.connectedAddress ?? '未检测'),
                 _buildStatusItem(theme, Icons.computer_rounded, '对方名称',
                     provider.remoteServerName ?? '无'),
               ],
@@ -347,28 +288,34 @@ class _ConnectionScreenState extends State<ConnectionScreen>
     final discovered = provider.discoveredDevices;
     final paired = provider.pairedDevices;
 
-    // 分类设备
-    final pairedIps = paired.map((d) => d.ip).toSet();
-    final pairedItems = [...paired];
-    // 如果某个已配对设备当前在线，更新其信息（如名称可能变了）
-    for (int i = 0; i < pairedItems.length; i++) {
-      final onlineMatch =
-          discovered.where((d) => d.ip == pairedItems[i].ip).toList();
+    final pairedItems = paired.map((p) {
+      final onlineMatch = discovered.where((d) => _isSameDevice(d, p)).toList();
       if (onlineMatch.isNotEmpty) {
-        pairedItems[i] = onlineMatch.first;
+        final online = onlineMatch.first;
+        return p.copyWith(
+          ip: online.ip,
+          port: online.port,
+          name: online.name,
+          os: online.os ?? p.os,
+          serverId: online.serverId ?? p.serverId,
+          discoveredAt: online.discoveredAt,
+        );
       }
-    }
+      return p;
+    }).toList();
 
-    final unpairedNearbyItems =
-        discovered.where((d) => !pairedIps.contains(d.ip)).toList();
+    final unpairedNearbyItems = discovered
+        .where((d) => !paired.any((p) => _isSameDevice(d, p)))
+        .toList();
 
-    // 排序逻辑保持主次：已连接 > 在线 > 离线
     void sortDevices(List<DiscoveredDevice> list) {
       list.sort((a, b) {
-        if (provider.connectedIp == a.ip) return -1;
-        if (provider.connectedIp == b.ip) return 1;
-        bool aOnline = discovered.any((d) => d.ip == a.ip);
-        bool bOnline = discovered.any((d) => d.ip == b.ip);
+        final aConnected = _isDeviceConnected(provider, a);
+        final bConnected = _isDeviceConnected(provider, b);
+        if (aConnected && !bConnected) return -1;
+        if (!aConnected && bConnected) return 1;
+        final aOnline = discovered.any((d) => _isSameDevice(d, a));
+        final bOnline = discovered.any((d) => _isSameDevice(d, b));
         if (aOnline && !bOnline) return -1;
         if (!aOnline && bOnline) return 1;
         return 0;
@@ -413,7 +360,6 @@ class _ConnectionScreenState extends State<ConnectionScreen>
 
     final List<Widget> slivers = [];
 
-    // 1. 已配对设备
     if (pairedItems.isNotEmpty) {
       slivers.add(_buildListHeader(theme, '已配对设备', Icons.bookmark_rounded));
       slivers.add(
@@ -423,7 +369,9 @@ class _ConnectionScreenState extends State<ConnectionScreen>
             delegate: SliverChildBuilderDelegate(
               (context, index) {
                 final device = pairedItems[index];
-                final isOnline = discovered.any((d) => d.ip == device.ip);
+                final isOnline =
+                    discovered.any((d) => _isSameDevice(d, device)) ||
+                        _isDeviceConnected(provider, device);
                 return _buildDeviceItem(
                     context, provider, theme, device, isOnline, true);
               },
@@ -434,7 +382,6 @@ class _ConnectionScreenState extends State<ConnectionScreen>
       );
     }
 
-    // 2. 未配对/附近设备
     if (unpairedNearbyItems.isNotEmpty) {
       slivers.add(_buildListHeader(theme, '扫描到的新设备', Icons.radar_rounded));
       slivers.add(
@@ -444,9 +391,8 @@ class _ConnectionScreenState extends State<ConnectionScreen>
             delegate: SliverChildBuilderDelegate(
               (context, index) {
                 final device = unpairedNearbyItems[index];
-                const isOnline = true; // 出现在 discovered 列表里的一定是在线的
                 return _buildDeviceItem(
-                    context, provider, theme, device, isOnline, false);
+                    context, provider, theme, device, true, false);
               },
               childCount: unpairedNearbyItems.length,
             ),
@@ -490,6 +436,8 @@ class _ConnectionScreenState extends State<ConnectionScreen>
     bool isOnline,
     bool isSaved,
   ) {
+    final isCurrent = _isDeviceConnected(provider, device);
+
     return Padding(
       padding: const EdgeInsets.only(bottom: 12),
       child: Container(
@@ -508,11 +456,11 @@ class _ConnectionScreenState extends State<ConnectionScreen>
             onTap: () {
               HapticFeedback.lightImpact();
               if (isOnline) {
-                provider.connect(device.ip);
+                provider.connect(device.ip, port: device.port);
               } else {
                 ScaffoldMessenger.of(context).showSnackBar(
                   SnackBar(
-                    content: Text('设备 "${device.name}" 目前不在线'),
+                    content: Text('设备 "${device.displayName}" 目前不在线'),
                     behavior: SnackBarBehavior.floating,
                   ),
                 );
@@ -523,7 +471,6 @@ class _ConnectionScreenState extends State<ConnectionScreen>
               padding: const EdgeInsets.all(16),
               child: Row(
                 children: [
-                  // 图标容器
                   Container(
                     width: 56,
                     height: 56,
@@ -544,7 +491,6 @@ class _ConnectionScreenState extends State<ConnectionScreen>
                     ),
                   ),
                   const SizedBox(width: 16),
-                  // 信息区块
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -553,7 +499,7 @@ class _ConnectionScreenState extends State<ConnectionScreen>
                           children: [
                             Flexible(
                               child: Text(
-                                device.name,
+                                device.displayName,
                                 style: theme.textTheme.titleMedium?.copyWith(
                                   fontWeight: FontWeight.bold,
                                   letterSpacing: -0.2,
@@ -582,7 +528,7 @@ class _ConnectionScreenState extends State<ConnectionScreen>
                           children: [
                             _buildTag(
                                 theme,
-                                device.ip,
+                                device.addressLabel,
                                 theme.colorScheme.onSurfaceVariant
                                     .withValues(alpha: 0.6)),
                             if (device.os != null && device.os!.isNotEmpty)
@@ -596,7 +542,6 @@ class _ConnectionScreenState extends State<ConnectionScreen>
                       ],
                     ),
                   ),
-                  // 尾部操作区
                   Column(
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: [
@@ -611,12 +556,16 @@ class _ConnectionScreenState extends State<ConnectionScreen>
                           size: 24,
                         ),
                         onPressed: () {
-                          provider.toggleFavorite(device.ip, device.name,
-                              device.os, device.serverId);
+                          provider.toggleFavorite(
+                            device.ip,
+                            device.name,
+                            device.os,
+                            device.serverId,
+                            port: device.port,
+                          );
                         },
                       ),
-                      if (provider.connectedIp == device.ip &&
-                          provider.status == ConnectionStatus.connected)
+                      if (isCurrent)
                         const Icon(Icons.link_rounded,
                             color: Colors.green, size: 20),
                     ],
@@ -632,33 +581,9 @@ class _ConnectionScreenState extends State<ConnectionScreen>
 
   void _showManualInputDialog(
       BuildContext context, LocalTypeProvider provider) {
-    showDialog(
+    showDialog<void>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('手动连接'),
-        content: TextField(
-          controller: provider.ipController,
-          decoration: const InputDecoration(
-            labelText: '输入 IP 地址',
-            hintText: '192.168.1.x',
-            border: OutlineInputBorder(),
-          ),
-          keyboardType: TextInputType.number,
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            onPressed: () {
-              Navigator.pop(ctx);
-              provider.connect(provider.ipController.text);
-            },
-            child: const Text('连接'),
-          ),
-        ],
-      ),
+      builder: (_) => _ManualConnectDialog(provider: provider),
     );
   }
 
@@ -675,6 +600,115 @@ class _ConnectionScreenState extends State<ConnectionScreen>
         style:
             TextStyle(color: color, fontSize: 10, fontWeight: FontWeight.bold),
       ),
+    );
+  }
+}
+
+class _ManualConnectDialog extends StatefulWidget {
+  final LocalTypeProvider provider;
+
+  const _ManualConnectDialog({required this.provider});
+
+  @override
+  State<_ManualConnectDialog> createState() => _ManualConnectDialogState();
+}
+
+class _ManualConnectDialogState extends State<_ManualConnectDialog> {
+  final TextEditingController _ipController = TextEditingController();
+  final TextEditingController _portController = TextEditingController();
+  String? _errorText;
+
+  @override
+  void dispose() {
+    _ipController.dispose();
+    _portController.dispose();
+    super.dispose();
+  }
+
+  void _connect() {
+    final portText = _portController.text.trim();
+    int fallbackPort = LocalTypeProvider.defaultPort;
+    if (portText.isNotEmpty) {
+      final parsedPort = int.tryParse(portText);
+      if (parsedPort == null || parsedPort < 1024 || parsedPort > 65535) {
+        setState(() => _errorText = '端口号需在 1024 到 65535 之间');
+        return;
+      }
+      fallbackPort = parsedPort;
+    }
+
+    final parsed = LocalTypeProvider.parseHostAndPort(
+      _ipController.text,
+      fallbackPort: fallbackPort,
+    );
+    if (parsed == null) {
+      setState(() => _errorText = '请输入有效的 IP 地址');
+      return;
+    }
+
+    Navigator.pop(context);
+    widget.provider.connect(parsed.ip, port: parsed.port);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('手动连接'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          TextField(
+            controller: _ipController,
+            autofocus: true,
+            onChanged: (_) {
+              if (_errorText != null) setState(() => _errorText = null);
+            },
+            decoration: const InputDecoration(
+              labelText: 'IP 地址',
+              hintText: '192.168.1.x',
+              border: OutlineInputBorder(),
+            ),
+            keyboardType: TextInputType.url,
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: _portController,
+            onChanged: (_) {
+              if (_errorText != null) setState(() => _errorText = null);
+            },
+            decoration: const InputDecoration(
+              labelText: '端口（可选）',
+              hintText: '默认 8765',
+              border: OutlineInputBorder(),
+            ),
+            keyboardType: TextInputType.number,
+            inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+          ),
+          if (_errorText != null) ...[
+            const SizedBox(height: 8),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: Text(
+                _errorText!,
+                style: TextStyle(
+                  color: Theme.of(context).colorScheme.error,
+                  fontSize: 12,
+                ),
+              ),
+            ),
+          ],
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('取消'),
+        ),
+        FilledButton(
+          onPressed: _connect,
+          child: const Text('连接'),
+        ),
+      ],
     );
   }
 }

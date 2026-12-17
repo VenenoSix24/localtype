@@ -168,50 +168,89 @@ class _PhraseManagementScreenState extends State<PhraseManagementScreen> {
 
   void _showAddEditDialog(BuildContext context, LocalTypeProvider provider,
       {QuickPhrase? phrase}) {
-    final isEdit = phrase != null;
-    final labelController = TextEditingController(text: phrase?.label);
-    final contentController = TextEditingController(text: phrase?.content);
-
-    showDialog(
+    showDialog<void>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(isEdit ? '编辑短语' : '新建短语'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            TextField(
-              controller: labelController,
-              decoration: const InputDecoration(labelText: '标签 (如：问候)'),
-              autofocus: true,
-            ),
-            const SizedBox(height: 16),
-            TextField(
-              controller: contentController,
-              decoration: const InputDecoration(labelText: '内容'),
-              maxLines: 3,
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
-          FilledButton(
-            onPressed: () {
-              final label = labelController.text.trim();
-              final content = contentController.text.trim();
-              if (label.isNotEmpty && content.isNotEmpty) {
-                if (isEdit) {
-                  provider.updatePhrase(phrase.id, label, content);
-                } else {
-                  provider.addPhrase(label, content);
-                }
-                Navigator.pop(ctx);
-              }
-            },
-            child: const Text('保存'),
+      builder: (_) => _PhraseEditorDialog(
+        phrase: phrase,
+        onSave: (label, content) {
+          if (phrase != null) {
+            provider.updatePhrase(phrase.id, label, content);
+          } else {
+            provider.addPhrase(label, content);
+          }
+        },
+      ),
+    );
+  }
+}
+
+class _PhraseEditorDialog extends StatefulWidget {
+  final QuickPhrase? phrase;
+  final void Function(String label, String content) onSave;
+
+  const _PhraseEditorDialog({
+    required this.phrase,
+    required this.onSave,
+  });
+
+  @override
+  State<_PhraseEditorDialog> createState() => _PhraseEditorDialogState();
+}
+
+class _PhraseEditorDialogState extends State<_PhraseEditorDialog> {
+  late final TextEditingController _labelController;
+  late final TextEditingController _contentController;
+
+  @override
+  void initState() {
+    super.initState();
+    _labelController = TextEditingController(text: widget.phrase?.label);
+    _contentController = TextEditingController(text: widget.phrase?.content);
+  }
+
+  @override
+  void dispose() {
+    _labelController.dispose();
+    _contentController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final isEdit = widget.phrase != null;
+    return AlertDialog(
+      title: Text(isEdit ? '编辑短语' : '新建短语'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          TextField(
+            controller: _labelController,
+            decoration: const InputDecoration(labelText: '标签 (如：问候)'),
+            autofocus: true,
+          ),
+          const SizedBox(height: 16),
+          TextField(
+            controller: _contentController,
+            decoration: const InputDecoration(labelText: '内容'),
+            maxLines: 3,
           ),
         ],
       ),
+      actions: [
+        TextButton(
+            onPressed: () => Navigator.pop(context), child: const Text('取消')),
+        FilledButton(
+          onPressed: () {
+            final label = _labelController.text.trim();
+            final content = _contentController.text.trim();
+            if (label.isNotEmpty && content.isNotEmpty) {
+              widget.onSave(label, content);
+              Navigator.pop(context);
+            }
+          },
+          child: const Text('保存'),
+        ),
+      ],
     );
   }
 }
