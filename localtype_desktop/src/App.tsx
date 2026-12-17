@@ -122,7 +122,7 @@ function Dashboard({
       <div className="flex items-center justify-between mb-10">
         <div>
           <h1 className="text-4xl font-black font-heading tracking-tighter text-text-primary">运行状态</h1>
-          <p className="text-text-secondary text-base">LocalType 服务正在后台运行</p>
+          <p className="text-text-secondary text-base">服务运行中</p>
         </div>
         <div className="flex items-center gap-3 px-5 py-2 rounded-2xl bg-bg-card border border-border-subtle shadow-sm">
           <div
@@ -135,7 +135,7 @@ function Dashboard({
             }`}
           />
           <span className="text-sm font-bold tracking-tight text-text-primary">
-            {isError ? "服务异常" : connectedCount > 0 ? "已连接通信中" : "空闲中"}
+            {isError ? "服务异常" : connectedCount > 0 ? "已连接" : "空闲中"}
           </span>
         </div>
       </div>
@@ -250,7 +250,7 @@ function DevicesPage({
     <div className="flex flex-col h-full w-full max-w-3xl mx-auto px-6 py-4 space-y-8 pb-12">
       <div>
         <h1 className="text-3xl font-bold font-heading tracking-tight text-text-primary">设备管理</h1>
-        <p className="text-text-secondary text-sm">查看、重命名或取消已配对设备的授权</p>
+        <p className="text-text-secondary text-sm">管理已配对设备</p>
       </div>
 
       {devices.length === 0 ? (
@@ -318,7 +318,7 @@ function DevicesPage({
 
       <div className="bg-accent-blue/5 p-4 rounded-2xl border border-accent-blue/10">
         <p className="text-xs text-accent-blue/80 leading-relaxed font-medium">
-          <b>安全提示:</b> 移除设备后，该设备持有的令牌将失效，下次连接需重新验证。
+          移除后需重新配对
         </p>
       </div>
     </div>
@@ -425,7 +425,7 @@ function SettingsPage({ onRefresh, currentVersion, updateStatus, onCheckUpdate }
             <div className="p-2 bg-accent-blue/10 rounded-xl text-accent-blue"> <Monitor size={20} /> </div>
             <div>
               <p className="text-sm font-bold">设备显示名称</p>
-              <p className="text-xs text-text-secondary">手机端搜索时显示的名称</p>
+              <p className="text-xs text-text-secondary">搜索时显示的名称</p>
             </div>
           </div>
           <div className="flex gap-2">
@@ -450,7 +450,7 @@ function SettingsPage({ onRefresh, currentVersion, updateStatus, onCheckUpdate }
             <div className="p-2 bg-accent-green/10 rounded-xl text-accent-green"> <Activity size={20} /> </div>
             <div>
               <p className="text-sm font-bold">通信端口</p>
-              <p className="text-xs text-text-secondary">默认 8765，端口冲突时可更换</p>
+              <p className="text-xs text-text-secondary">默认 8765</p>
             </div>
           </div>
           <div className="flex gap-2">
@@ -478,7 +478,7 @@ function SettingsPage({ onRefresh, currentVersion, updateStatus, onCheckUpdate }
             <div className="p-2 bg-accent-blue/10 rounded-xl text-accent-blue"> <Wifi size={20} /> </div>
             <div>
               <p className="text-sm font-bold">发现响应网卡</p>
-              <p className="text-xs text-text-secondary">选择与移动端相同网段的网卡</p>
+              <p className="text-xs text-text-secondary">指定局域网网卡</p>
             </div>
           </div>
           <div className="flex gap-2">
@@ -502,7 +502,7 @@ function SettingsPage({ onRefresh, currentVersion, updateStatus, onCheckUpdate }
             </button>
           </div>
           {networkInterfaces.length === 0 && (
-            <p className="text-xs text-text-secondary mt-2">未检测到可用网卡，将继续使用自动地址。</p>
+            <p className="text-xs text-text-secondary mt-2">未检测到可用网卡</p>
           )}
         </div>
 
@@ -532,7 +532,7 @@ function SettingsPage({ onRefresh, currentVersion, updateStatus, onCheckUpdate }
             <div className="p-2 bg-accent-green/10 rounded-xl text-accent-green"> <Power size={20} /> </div>
             <div>
               <p className="text-sm font-bold">开机自启</p>
-              <p className="text-xs text-text-secondary">在系统登录时自动启动</p>
+              <p className="text-xs text-text-secondary">登录时自动启动</p>
             </div>
           </div>
           <div
@@ -593,7 +593,7 @@ function LogPage({ logs }: { logs: string[] }) {
     <div className="flex flex-col h-full w-full max-w-3xl mx-auto px-6 py-4 space-y-6 pb-12">
       <div>
         <h1 className="text-3xl font-bold font-heading tracking-tight text-text-primary">系统日志</h1>
-        <p className="text-text-secondary text-sm">实时监控服务器状态与设备通信历史</p>
+        <p className="text-text-secondary text-sm">当前会话记录</p>
       </div>
 
       <div className="glass-card rounded-3xl p-4 bg-black/20 font-mono text-[11px] leading-relaxed h-[500px] overflow-y-auto scrollbar-none border border-white/5">
@@ -614,7 +614,7 @@ function LogPage({ logs }: { logs: string[] }) {
       </div>
 
       <div className="text-[10px] text-text-muted italic">
-        * 日志仅在当前会话保存，重启后将清空。
+        重启后清空
       </div>
     </div>
   );
@@ -811,7 +811,7 @@ function AppLayout() {
                       <CheckCircle2 size={48} />
                     </div>
                     <h3 className="text-2xl font-black text-text-primary">配对成功</h3>
-                    <p className="text-sm text-text-secondary">设备已通过安全认证，通信链路加密已生效</p>
+                    <p className="text-sm text-text-secondary">配对完成</p>
                   </div>
                   <button
                     onClick={() => setPairing(null)}
@@ -824,7 +824,7 @@ function AppLayout() {
                 <>
                   <div className="space-y-2">
                     <h3 className="text-2xl font-black text-text-primary">新设备配对</h3>
-                    <p className="text-sm text-text-secondary">请在手机端输入下方验证码</p>
+                    <p className="text-sm text-text-secondary">在手机端输入验证码</p>
                   </div>
                   <div className="text-5xl font-black font-heading text-accent-blue tracking-widest py-6 bg-white/5 rounded-3xl">
                     {pairing.code}

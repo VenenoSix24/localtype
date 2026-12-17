@@ -139,7 +139,7 @@ class _ConnectionScreenState extends State<ConnectionScreen>
                 child: TextButton(
                   onPressed: () => _showManualInputDialog(context, provider),
                   child: Text(
-                    '没有找到设备？试试手动输入',
+                    '手动输入 IP 连接',
                     style: theme.textTheme.labelMedium?.copyWith(
                       color: theme.colorScheme.primary.withValues(alpha: 0.6),
                     ),
@@ -342,7 +342,7 @@ class _ConnectionScreenState extends State<ConnectionScreen>
                     style: theme.textTheme.bodyLarge
                         ?.copyWith(color: theme.colorScheme.onSurfaceVariant)),
                 const SizedBox(height: 8),
-                Text('请确保电脑端已启动且处于同一局域网',
+                Text('请确保电脑端已启动并在同一 Wi-Fi',
                     style: theme.textTheme.bodySmall
                         ?.copyWith(color: theme.colorScheme.onSurfaceVariant)),
                 const SizedBox(height: 24),

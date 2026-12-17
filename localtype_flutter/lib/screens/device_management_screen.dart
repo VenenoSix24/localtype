@@ -115,8 +115,7 @@ class DeviceManagementScreen extends StatelessWidget {
         final dialogTheme = Theme.of(ctx);
         return AlertDialog(
           title: const Text('取消配对'),
-          content:
-              Text('确认要取消与设备 "${device.displayName}" 的配对吗？取消后将删除本地授权令牌。'),
+          content: Text('取消与 "${device.displayName}" 的配对？'),
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(ctx),
