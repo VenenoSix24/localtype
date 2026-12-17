@@ -8,9 +8,43 @@ import {
   Download, RefreshCw, Check, AlertCircle
 } from "lucide-react";
 
-// ====== 类型定义 ======
+interface ServerInfo {
+  ip: string;
+  port: number;
+  device_name: string;
+  server_id: string;
+  discovery_interface: string | null;
+  running: boolean;
+  error: string | null;
+}
 
-// ====== 主题上下文 ======
+interface DeviceItem {
+  id: string;
+  name: string;
+  alias: string | null;
+  os: string | null;
+  current_ip: string | null;
+}
+
+interface PairingRequest {
+  code: string;
+  device_name: string;
+  device_id: string;
+}
+
+interface AppConfig {
+  device_name: string;
+  server_id: string;
+  discovery_interface: string | null;
+  port: number;
+  skipped_version: string | null;
+}
+
+interface NetworkInterface {
+  name: string;
+  ip: string;
+}
+
 type ThemeMode = 'system' | 'light' | 'dark';
 interface ThemeContextType {
   theme: ThemeMode;
@@ -23,12 +57,9 @@ const ThemeContext = createContext<ThemeContextType>({
 function ThemeProvider({ children }: { children: ReactNode }) {
   const [theme, setTheme] = useState<ThemeMode>(() => (localStorage.getItem('theme') as ThemeMode) || 'system');
 
-  // 主题应用逻辑
   useEffect(() => {
     localStorage.setItem('theme', theme);
     const root = window.document.documentElement;
-
-    // 首先移除所有相关类
     root.classList.remove('light', 'dark');
 
     const computeTheme = () => {
@@ -38,16 +69,13 @@ function ThemeProvider({ children }: { children: ReactNode }) {
       return theme;
     };
 
-    const resolved = computeTheme();
-    root.classList.add(resolved);
+    root.classList.add(computeTheme());
 
-    // 监听系统主题变化
     const mq = window.matchMedia('(prefers-color-scheme: dark)');
     const onChange = () => {
       if (theme === 'system') {
         root.classList.remove('light', 'dark');
-        const newResolved = mq.matches ? 'dark' : 'light';
-        root.classList.add(newResolved);
+        root.classList.add(mq.matches ? 'dark' : 'light');
       }
     };
     mq.addEventListener('change', onChange);
@@ -57,10 +85,8 @@ function ThemeProvider({ children }: { children: ReactNode }) {
   return <ThemeContext.Provider value={{ theme, setTheme }}>{children}</ThemeContext.Provider>;
 }
 
-// ====== 组件列表 ======
-
 interface SidebarItemProps {
-  icon: any;
+  icon: typeof Monitor;
   active: boolean;
   onClick?: () => void;
   to?: string;
@@ -79,28 +105,69 @@ function SidebarItem({ icon: Icon, active, onClick, to }: SidebarItemProps) {
   return to ? <Link to={to}>{content}</Link> : <div onClick={onClick}>{content}</div>;
 }
 
-function Dashboard({ serverInfo, connectedCount, pairing, setPairing, pairingSuccess }: any) {
+function Dashboard({
+  serverInfo,
+  connectedCount,
+  onRefresh,
+}: {
+  serverInfo: ServerInfo | null;
+  connectedCount: number;
+  onRefresh: () => void;
+}) {
+  const isError = serverInfo !== null && !serverInfo.running && Boolean(serverInfo.error);
+  const isCustomPort = serverInfo !== null && serverInfo.port !== 8765;
+
   return (
     <div className="flex flex-col h-full w-full max-w-4xl mx-auto relative z-10 px-8 py-6">
-      {/* 页面标题 */}
       <div className="flex items-center justify-between mb-10">
         <div>
           <h1 className="text-4xl font-black font-heading tracking-tighter text-text-primary">运行状态</h1>
           <p className="text-text-secondary text-base">LocalType 服务正在后台运行</p>
         </div>
-        <div className={`flex items-center gap-3 px-5 py-2 rounded-2xl bg-bg-card border border-border-subtle shadow-sm`}>
-          <div className={`w-2.5 h-2.5 rounded-full ${connectedCount > 0 ? 'bg-accent-green animate-pulse shadow-[0_0_12px_rgba(34,197,94,0.6)]' : 'bg-text-muted'}`} />
+        <div className="flex items-center gap-3 px-5 py-2 rounded-2xl bg-bg-card border border-border-subtle shadow-sm">
+          <div
+            className={`w-2.5 h-2.5 rounded-full ${
+              isError
+                ? 'bg-accent-destruct'
+                : connectedCount > 0
+                  ? 'bg-accent-green animate-pulse shadow-[0_0_12px_rgba(34,197,94,0.6)]'
+                  : 'bg-text-muted'
+            }`}
+          />
           <span className="text-sm font-bold tracking-tight text-text-primary">
-            {connectedCount > 0 ? "已连接通信中" : "空闲中"}
+            {isError ? "服务异常" : connectedCount > 0 ? "已连接通信中" : "空闲中"}
           </span>
         </div>
       </div>
 
-      {/* 核心状态网格 - 2x2 或 4x1 */}
+      {isError && (
+        <div className="mb-6 p-4 rounded-3xl bg-accent-destruct/10 border border-accent-destruct/30 flex items-center justify-between gap-4">
+          <div className="flex items-center gap-3 min-w-0">
+            <AlertCircle size={20} className="text-accent-destruct shrink-0" />
+            <p className="text-sm font-bold text-accent-destruct truncate">{serverInfo?.error}</p>
+          </div>
+          <Link
+            to="/settings"
+            className="px-4 py-2 rounded-xl bg-accent-destruct text-white text-xs font-bold shrink-0 hover:opacity-90 transition"
+          >
+            更换端口
+          </Link>
+        </div>
+      )}
+
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-6 mb-10">
         <div className="glass-card p-6 rounded-4xl border-white/5 flex flex-col justify-between min-h-40">
           <div className="space-y-3">
-            <div className="p-3 bg-accent-blue/10 rounded-2xl w-fit text-accent-blue"><Wifi size={24} /></div>
+            <div className="flex items-center justify-between">
+              <div className="p-3 bg-accent-blue/10 rounded-2xl w-fit text-accent-blue"><Wifi size={24} /></div>
+              <button
+                onClick={onRefresh}
+                title="刷新地址"
+                className="p-2 rounded-xl text-text-muted hover:text-accent-blue hover:bg-white/10 transition cursor-pointer"
+              >
+                <RefreshCw size={14} />
+              </button>
+            </div>
             <p className="text-sm font-bold text-text-secondary opacity-60 uppercase tracking-widest">内网地址</p>
           </div>
           <p className="text-lg font-mono font-black text-text-primary break-all leading-tight">
@@ -115,7 +182,14 @@ function Dashboard({ serverInfo, connectedCount, pairing, setPairing, pairingSuc
             <div className="p-3 bg-accent-green/10 rounded-2xl w-fit text-accent-green"><Activity size={24} /></div>
             <p className="text-sm font-bold text-text-secondary opacity-60 uppercase tracking-widest">通信端口</p>
           </div>
-          <p className="text-2xl font-mono font-black text-text-primary">{serverInfo?.port || "..."}</p>
+          <div className="flex items-baseline gap-2">
+            <p className={`text-2xl font-mono font-black ${isError ? 'text-accent-destruct' : isCustomPort ? 'text-accent-blue' : 'text-text-primary'}`}>
+              {serverInfo?.port || "..."}
+            </p>
+            {isCustomPort && !isError && (
+              <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-accent-blue/10 text-accent-blue">自定义</span>
+            )}
+          </div>
         </div>
 
         <div className="glass-card p-6 rounded-4xl border-white/5 flex flex-col justify-between min-h-40">
@@ -138,69 +212,38 @@ function Dashboard({ serverInfo, connectedCount, pairing, setPairing, pairingSuc
         </div>
       </div>
 
-      {/* 底部留白 */}
       <div className="h-8" />
-
-      {/* 浮动配对层 */}
-      {pairing && (
-        <div className="absolute inset-0 z-50 flex items-center justify-center p-8 bg-bg-deep/80 backdrop-blur-xl rounded-4xl animate-fade-in">
-          <div className="glass-card w-full max-w-sm p-10 rounded-4xl text-center space-y-8 animate-scale-in border-accent-blue/40 border-2 shadow-[0_0_50px_rgba(59,130,246,0.3)]">
-            {pairingSuccess ? (
-              <>
-                <div className="flex flex-col items-center space-y-4 py-4">
-                  <div className="w-20 h-20 bg-accent-green/10 rounded-full flex items-center justify-center text-accent-green">
-                    <CheckCircle2 size={48} />
-                  </div>
-                  <h3 className="text-2xl font-black text-text-primary">配对成功</h3>
-                  <p className="text-sm text-text-secondary">设备已通过安全认证，通信链路加密已生效</p>
-                </div>
-                <button
-                  onClick={() => setPairing(null)}
-                  className="w-full py-4 rounded-2xl bg-accent-green text-white hover:bg-accent-green/80 transition text-sm font-bold tracking-widest uppercase cursor-pointer"
-                >
-                  我知道了
-                </button>
-              </>
-            ) : (
-              <>
-                <div className="space-y-2">
-                  <h3 className="text-2xl font-black text-text-primary">新设备配对</h3>
-                  <p className="text-sm text-text-secondary">请在手机端输入下方验证码</p>
-                </div>
-                <div className="text-5xl font-black font-heading text-accent-blue tracking-widest py-6 bg-white/5 rounded-3xl">
-                  {pairing.code}
-                </div>
-                <div className="space-y-1">
-                  <p className="text-xs text-text-muted uppercase tracking-widest">申请设备</p>
-                  <p className="text-lg font-bold text-text-primary">{pairing.device_name}</p>
-                </div>
-                <button
-                  onClick={() => setPairing(null)}
-                  className="w-full py-4 rounded-2xl bg-white/5 hover:bg-white/10 transition text-sm font-bold tracking-widest uppercase cursor-pointer text-text-secondary"
-                >
-                  取消配对
-                </button>
-              </>
-            )}
-          </div>
-        </div>
-      )}
     </div>
   );
 }
 
-function DevicesPage({ devices, onRemoveDevice, onUpdateAlias }: any) {
+function DevicesPage({
+  devices,
+  onRemoveDevice,
+  onUpdateAlias,
+}: {
+  devices: DeviceItem[];
+  onRemoveDevice: (id: string) => Promise<void>;
+  onUpdateAlias: (id: string, alias: string) => Promise<void>;
+}) {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [aliasBuffer, setAliasBuffer] = useState("");
+  const savingRef = useRef(false);
 
-  const handleStartEdit = (device: any) => {
+  const handleStartEdit = (device: DeviceItem) => {
     setEditingId(device.id);
     setAliasBuffer(device.alias || "");
   };
 
   const handleSaveEdit = async (id: string) => {
-    await onUpdateAlias(id, aliasBuffer);
-    setEditingId(null);
+    if (savingRef.current) return;
+    savingRef.current = true;
+    try {
+      await onUpdateAlias(id, aliasBuffer);
+      setEditingId(null);
+    } finally {
+      savingRef.current = false;
+    }
   };
 
   return (
@@ -217,13 +260,12 @@ function DevicesPage({ devices, onRemoveDevice, onUpdateAlias }: any) {
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {devices.map((device: any) => (
+          {devices.map((device) => (
             <div key={device.id} className="glass-card p-6 rounded-3xl border-white/5 space-y-5 group relative overflow-hidden transition-all hover:border-white/10">
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-3">
                   <div className={`p-2.5 rounded-xl relative ${device.current_ip ? 'bg-accent-green/10 text-accent-green' : 'bg-white/5 text-text-muted'}`}>
                     <Smartphone size={20} />
-                    {/* 图标容器上的状态点 */}
                     <div className={`absolute -top-1 -right-1 w-3 h-3 rounded-full border-2 border-bg-deep ${device.current_ip ? 'bg-accent-green' : 'bg-text-muted/40'}`} />
                   </div>
                   <div>
@@ -255,7 +297,6 @@ function DevicesPage({ devices, onRemoveDevice, onUpdateAlias }: any) {
                 </button>
               </div>
 
-              {/* 信息矩阵 (IP & 操作系统) */}
               <div className="grid grid-cols-2 gap-4 pt-2">
                 <div className="space-y-1">
                   <p className="text-[10px] uppercase tracking-widest text-text-muted font-bold opacity-50 underline decoration-white/5 underline-offset-4">当前连接地址</p>
@@ -292,20 +333,24 @@ function SettingsPage({ onRefresh, currentVersion, updateStatus, onCheckUpdate }
 }) {
   const [autoStart, setAutoStart] = useState(false);
   const [deviceName, setDeviceName] = useState("");
-  const [networkInterfaces, setNetworkInterfaces] = useState<Array<{ name: string; ip: string }>>([]);
+  const [nameError, setNameError] = useState("");
+  const [portInput, setPortInput] = useState("8765");
+  const [portSaved, setPortSaved] = useState(false);
+  const [portError, setPortError] = useState("");
+  const [networkInterfaces, setNetworkInterfaces] = useState<NetworkInterface[]>([]);
   const [discoveryInterface, setDiscoveryInterface] = useState("");
   const [saved, setSaved] = useState(false);
   const [interfaceSaved, setInterfaceSaved] = useState(false);
   const { theme, setTheme } = useContext(ThemeContext);
 
   useEffect(() => {
-    // 加载配置和网卡列表
-    invoke<any>("get_app_config").then(cfg => {
+    invoke<AppConfig>("get_app_config").then(cfg => {
       setDeviceName(cfg.device_name || "");
       setDiscoveryInterface(cfg.discovery_interface || "");
+      setPortInput(String(cfg.port || 8765));
     });
 
-    invoke<any>("get_network_interfaces").then(data => {
+    invoke<{ interfaces: NetworkInterface[]; selected: string | null }>("get_network_interfaces").then(data => {
       setNetworkInterfaces(data.interfaces || []);
       if (typeof data.selected === 'string') {
         setDiscoveryInterface(data.selected);
@@ -313,18 +358,37 @@ function SettingsPage({ onRefresh, currentVersion, updateStatus, onCheckUpdate }
     });
 
     import("@tauri-apps/plugin-autostart").then(async (autostart) => {
-      try { setAutoStart(await autostart.isEnabled()); } catch (e) { }
+      try { setAutoStart(await autostart.isEnabled()); } catch { }
     });
   }, []);
 
   const handleNameSave = async () => {
+    setNameError("");
     try {
-      await invoke("update_device_name", { name: deviceName });
+      const updated = await invoke<string>("update_device_name", { name: deviceName });
+      setDeviceName(updated);
       setSaved(true);
-      onRefresh(); // 触发父组件刷新
+      onRefresh();
       setTimeout(() => setSaved(false), 2000);
     } catch (e) {
-      console.error(e);
+      setNameError(String(e));
+    }
+  };
+
+  const handlePortSave = async () => {
+    setPortError("");
+    const parsed = Number(portInput.trim());
+    if (!Number.isInteger(parsed) || parsed < 1024 || parsed > 65535) {
+      setPortError("请输入 1024 到 65535 之间的整数");
+      return;
+    }
+    try {
+      await invoke<number>("update_server_port", { port: parsed });
+      setPortSaved(true);
+      onRefresh();
+      setTimeout(() => setPortSaved(false), 2000);
+    } catch (e) {
+      setPortError(String(e));
     }
   };
 
@@ -356,7 +420,6 @@ function SettingsPage({ onRefresh, currentVersion, updateStatus, onCheckUpdate }
       <h1 className="text-3xl font-bold font-heading tracking-tight">设置</h1>
 
       <div className="glass-card rounded-3xl overflow-hidden divide-y divide-border-subtle">
-        {/* 设备显示名称 */}
         <div className="p-6 space-y-4 hover:bg-white/5 transition">
           <div className="flex items-center gap-3">
             <div className="p-2 bg-accent-blue/10 rounded-xl text-accent-blue"> <Monitor size={20} /> </div>
@@ -368,7 +431,7 @@ function SettingsPage({ onRefresh, currentVersion, updateStatus, onCheckUpdate }
           <div className="flex gap-2">
             <input
               value={deviceName}
-              onChange={(e) => setDeviceName(e.target.value)}
+              onChange={(e) => { setDeviceName(e.target.value); setNameError(""); }}
               className="flex-1 bg-bg-deep/50 border border-border-subtle rounded-xl px-4 py-2 text-sm focus:outline-none focus:border-accent-blue transition"
               placeholder="输入设备名称"
             />
@@ -379,9 +442,37 @@ function SettingsPage({ onRefresh, currentVersion, updateStatus, onCheckUpdate }
               {saved ? '已保存' : '更新'}
             </button>
           </div>
+          {nameError && <p className="text-xs text-accent-destruct">{nameError}</p>}
         </div>
 
-        {/* 发现响应网卡 */}
+        <div className="p-6 space-y-4 hover:bg-white/5 transition">
+          <div className="flex items-center gap-3">
+            <div className="p-2 bg-accent-green/10 rounded-xl text-accent-green"> <Activity size={20} /> </div>
+            <div>
+              <p className="text-sm font-bold">通信端口</p>
+              <p className="text-xs text-text-secondary">默认 8765，端口冲突时可更换</p>
+            </div>
+          </div>
+          <div className="flex gap-2">
+            <input
+              type="number"
+              min={1024}
+              max={65535}
+              value={portInput}
+              onChange={(e) => { setPortInput(e.target.value); setPortError(""); }}
+              className="flex-1 bg-bg-deep/50 border border-border-subtle rounded-xl px-4 py-2 text-sm font-mono focus:outline-none focus:border-accent-blue transition"
+              placeholder="8765"
+            />
+            <button
+              onClick={handlePortSave}
+              className={`px-6 py-2 rounded-xl text-sm font-bold transition-all cursor-pointer ${portSaved ? 'bg-accent-green text-white' : 'bg-accent-blue text-white hover:shadow-lg hover:shadow-accent-blue/30'}`}
+            >
+              {portSaved ? '已生效' : '应用'}
+            </button>
+          </div>
+          {portError && <p className="text-xs text-accent-destruct">{portError}</p>}
+        </div>
+
         <div className="p-6 space-y-4 hover:bg-white/5 transition">
           <div className="flex items-center gap-3">
             <div className="p-2 bg-accent-blue/10 rounded-xl text-accent-blue"> <Wifi size={20} /> </div>
@@ -415,7 +506,6 @@ function SettingsPage({ onRefresh, currentVersion, updateStatus, onCheckUpdate }
           )}
         </div>
 
-        {/* 外观设置 */}
         <div className="p-6 flex items-center justify-between hover:bg-white/5 transition">
           <div className="flex items-center gap-3">
             <div className="p-2 bg-accent-blue/10 rounded-xl text-accent-blue"> <Moon size={20} /> </div>
@@ -437,7 +527,6 @@ function SettingsPage({ onRefresh, currentVersion, updateStatus, onCheckUpdate }
           </div>
         </div>
 
-        {/* 开机自启 */}
         <div className="p-6 flex items-center justify-between hover:bg-white/5 transition">
           <div className="flex items-center gap-3">
             <div className="p-2 bg-accent-green/10 rounded-xl text-accent-green"> <Power size={20} /> </div>
@@ -454,7 +543,6 @@ function SettingsPage({ onRefresh, currentVersion, updateStatus, onCheckUpdate }
           </div>
         </div>
 
-        {/* 检查更新 */}
         <div className="p-6 flex items-center justify-between hover:bg-white/5 transition">
           <div className="flex items-center gap-3">
             <div className="p-2 bg-accent-blue/10 rounded-xl text-accent-blue"> <Download size={20} /> </div>
@@ -497,7 +585,7 @@ function SettingsPage({ onRefresh, currentVersion, updateStatus, onCheckUpdate }
         <p className="text-[10px] text-text-muted font-mono tracking-widest uppercase">LocalType v{currentVersion}</p>
       </div>
     </div>
-  )
+  );
 }
 
 function LogPage({ logs }: { logs: string[] }) {
@@ -533,15 +621,14 @@ function LogPage({ logs }: { logs: string[] }) {
 }
 
 function AppLayout() {
-  const [serverInfo, setServerInfo] = useState<any>(null);
+  const [serverInfo, setServerInfo] = useState<ServerInfo | null>(null);
   const [connectedCount, setConnectedCount] = useState(0);
-  const [devices, setDevices] = useState<any[]>([]);
-  const [pairing, setPairing] = useState<any>(null);
+  const [devices, setDevices] = useState<DeviceItem[]>([]);
+  const [pairing, setPairing] = useState<PairingRequest | null>(null);
   const [pairingSuccess, setPairingSuccess] = useState(false);
   const [logs, setLogs] = useState<string[]>([]);
   const location = useLocation();
 
-  // Update state (lifted from SettingsPage)
   const [currentVersion, setCurrentVersion] = useState("");
   const [latestVersion, setLatestVersion] = useState("");
   const [updateStatus, setUpdateStatus] = useState<"idle" | "checking" | "available" | "up-to-date" | "error">("idle");
@@ -550,6 +637,7 @@ function AppLayout() {
   const [updateSkipped, setUpdateSkipped] = useState(false);
   const [updateDialogDismissed, setUpdateDialogDismissed] = useState(false);
   const manualCheckRef = useRef(false);
+  const isCheckingRef = useRef(false);
 
   const addLog = useCallback((msg: string) => {
     const time = new Date().toLocaleTimeString();
@@ -558,8 +646,8 @@ function AppLayout() {
 
   const fetchData = useCallback(async () => {
     try {
-      setServerInfo(await invoke("get_server_info"));
-      setDevices(await invoke("get_devices"));
+      setServerInfo(await invoke<ServerInfo>("get_server_info"));
+      setDevices(await invoke<DeviceItem[]>("get_devices"));
     } catch { }
   }, []);
 
@@ -573,25 +661,43 @@ function AppLayout() {
     fetchData();
   };
 
-  const handleCheckUpdate = async (silent = false) => {
-    if (updateStatus === "checking") return;
+  const handleCancelPairing = async () => {
+    if (pairing && !pairingSuccess) {
+      try {
+        await invoke("cancel_pairing", { deviceId: pairing.device_id });
+      } catch { }
+    }
+    setPairing(null);
+  };
+
+  const handleCheckUpdate = useCallback(async (silent = false) => {
+    if (isCheckingRef.current) return;
+    isCheckingRef.current = true;
     setUpdateStatus("checking");
     try {
-      const result = await invoke<any>("check_for_updates");
+      const result = await invoke<{
+        available: boolean;
+        latest_version?: string;
+        release_notes?: string;
+        download_url?: string;
+        skipped?: boolean;
+      }>("check_for_updates");
       if (result.available) {
         setUpdateStatus("available");
-        setLatestVersion(result.latest_version);
+        setLatestVersion(result.latest_version || "");
         setReleaseNotes(result.release_notes || "");
         setDownloadUrl(result.download_url || "");
         setUpdateSkipped(result.skipped || false);
       } else {
         setUpdateStatus("up-to-date");
       }
-    } catch (e) {
+    } catch {
       if (!silent) setUpdateStatus("error");
       else setUpdateStatus("idle");
+    } finally {
+      isCheckingRef.current = false;
     }
-  };
+  }, []);
 
   const handleOpenDownload = async () => {
     if (downloadUrl) {
@@ -609,16 +715,25 @@ function AppLayout() {
     fetchData();
     invoke<string>("get_current_version").then(v => setCurrentVersion(v));
     handleCheckUpdate(true);
+
+    const onWindowFocus = () => {
+      fetchData();
+    };
+    window.addEventListener("focus", onWindowFocus);
+
     const listeners = [
-      listen<any>("status-changed", (e) => {
+      listen<{ text: string }>("status-changed", (e) => {
         addLog(e.payload.text);
       }),
-      listen<any>("connection-changed", (e) => {
+      listen<{ count: number }>("connection-changed", (e) => {
         setConnectedCount(e.payload.count);
         fetchData();
         addLog(e.payload.count > 0 ? "新设备已建立 WebSocket 会话" : "会话已断开");
       }),
-      listen<any>("pairing-requested", (e) => {
+      listen("server-state-changed", () => {
+        fetchData();
+      }),
+      listen<PairingRequest>("pairing-requested", (e) => {
         setPairingSuccess(false);
         setPairing(e.payload);
         addLog(`收到配对请求: ${e.payload.device_name}`);
@@ -630,15 +745,16 @@ function AppLayout() {
       listen("devices-changed", () => {
         fetchData();
         addLog("设备列表已同步更新");
-      })
+      }),
     ];
-    return () => { listeners.forEach(l => l.then(f => f())); };
-  }, [fetchData]);
+    return () => {
+      window.removeEventListener("focus", onWindowFocus);
+      listeners.forEach(l => l.then(f => f()));
+    };
+  }, [fetchData, addLog, handleCheckUpdate]);
 
-  // 简洁的应用布局，不强制圆角或边框
   return (
     <div className="flex w-screen h-screen bg-bg-deep text-text-primary select-none overflow-hidden">
-      {/* 侧边栏 */}
       <aside data-tauri-drag-region className="w-24 bg-bg-glass backdrop-blur-2xl flex flex-col items-center py-8 z-20 border-r border-border-subtle">
         <div className="mb-10">
           <div className={`w-12 h-12 rounded-2xl flex items-center justify-center transition-all ${connectedCount > 0 ? 'bg-accent-green text-white shadow-lg shadow-accent-green/40' : 'bg-accent-blue/10 text-accent-blue'}`}>
@@ -654,11 +770,8 @@ function AppLayout() {
         </div>
       </aside>
 
-      {/* 主内容区 */}
       <main className="flex-1 relative flex flex-col overflow-hidden">
-        {/* 窗口拖拽区域 - 顶栏 */}
-        <div data-tauri-drag-region className="h-6 w-full shrink-0 flex items-center justify-between px-6 z-30">
-        </div>
+        <div data-tauri-drag-region className="h-6 w-full shrink-0 flex items-center justify-between px-6 z-30" />
 
         <div className="flex-1 overflow-y-auto scrollbar-none pb-12">
           <Routes>
@@ -666,9 +779,7 @@ function AppLayout() {
               <Dashboard
                 serverInfo={serverInfo}
                 connectedCount={connectedCount}
-                pairing={pairing}
-                setPairing={setPairing}
-                pairingSuccess={pairingSuccess}
+                onRefresh={fetchData}
               />
             } />
             <Route path="/devices" element={
@@ -690,7 +801,50 @@ function AppLayout() {
           </Routes>
         </div>
 
-        {/* 更新弹窗 */}
+        {pairing && (
+          <div className="absolute inset-0 z-50 flex items-center justify-center p-8 bg-bg-deep/80 backdrop-blur-xl animate-fade-in">
+            <div className="glass-card w-full max-w-sm p-10 rounded-4xl text-center space-y-8 animate-scale-in border-accent-blue/40 border-2 shadow-[0_0_50px_rgba(59,130,246,0.3)]">
+              {pairingSuccess ? (
+                <>
+                  <div className="flex flex-col items-center space-y-4 py-4">
+                    <div className="w-20 h-20 bg-accent-green/10 rounded-full flex items-center justify-center text-accent-green">
+                      <CheckCircle2 size={48} />
+                    </div>
+                    <h3 className="text-2xl font-black text-text-primary">配对成功</h3>
+                    <p className="text-sm text-text-secondary">设备已通过安全认证，通信链路加密已生效</p>
+                  </div>
+                  <button
+                    onClick={() => setPairing(null)}
+                    className="w-full py-4 rounded-2xl bg-accent-green text-white hover:bg-accent-green/80 transition text-sm font-bold tracking-widest uppercase cursor-pointer"
+                  >
+                    我知道了
+                  </button>
+                </>
+              ) : (
+                <>
+                  <div className="space-y-2">
+                    <h3 className="text-2xl font-black text-text-primary">新设备配对</h3>
+                    <p className="text-sm text-text-secondary">请在手机端输入下方验证码</p>
+                  </div>
+                  <div className="text-5xl font-black font-heading text-accent-blue tracking-widest py-6 bg-white/5 rounded-3xl">
+                    {pairing.code}
+                  </div>
+                  <div className="space-y-1">
+                    <p className="text-xs text-text-muted uppercase tracking-widest">申请设备</p>
+                    <p className="text-lg font-bold text-text-primary">{pairing.device_name}</p>
+                  </div>
+                  <button
+                    onClick={handleCancelPairing}
+                    className="w-full py-4 rounded-2xl bg-white/5 hover:bg-white/10 transition text-sm font-bold tracking-widest uppercase cursor-pointer text-text-secondary"
+                  >
+                    取消配对
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+        )}
+
         {updateStatus === "available" && !updateDialogDismissed && (!updateSkipped || manualCheckRef.current) && (
           <div className="absolute inset-0 z-50 flex items-center justify-center p-8 bg-bg-deep/80 backdrop-blur-xl animate-fade-in">
             <div className="glass-card w-full max-w-md p-8 rounded-4xl space-y-6 animate-scale-in border-accent-blue/40 border-2 shadow-[0_0_50px_rgba(59,130,246,0.3)]">
@@ -727,8 +881,9 @@ function AppLayout() {
                   跳过此版本
                 </button>
                 <button
+                  disabled={!downloadUrl}
                   onClick={() => { manualCheckRef.current = false; handleOpenDownload(); setUpdateDialogDismissed(true); }}
-                  className="flex-1 py-3 rounded-2xl text-sm font-bold bg-accent-green text-white hover:shadow-lg hover:shadow-accent-green/30 transition-all cursor-pointer"
+                  className="flex-1 py-3 rounded-2xl text-sm font-bold bg-accent-green text-white hover:shadow-lg hover:shadow-accent-green/30 transition-all cursor-pointer disabled:opacity-50"
                 >
                   前往下载
                 </button>

@@ -31,6 +31,7 @@
   /* 系统绿 */
   --color-accent-destruct: #FF3B30;
   /* 系统红 */
+  --color-accent-purple: #AF52DE;
 
   --font-heading: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", sans-serif;
   --font-body: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", sans-serif;
@@ -55,6 +56,7 @@
   --color-text-muted: #636366;
 
   --color-accent-blue: #0A84FF;
+  --color-accent-purple: #BF5AF2;
 }
 
 body {
