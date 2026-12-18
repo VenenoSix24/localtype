@@ -31,16 +31,30 @@
 - **安全配对**：6 位配对码验证连接。
 
 
-## 快速上手
+## 下载安装
 
-### 1. 下载安装
+> 最新版本：桌面端 & Android **v1.3.0** ｜ iOS **v1.1.0**（[查看全部历史版本](https://github.com/VenenoSix24/localtype/releases)）
 
-您可以直接前往 [GitHub Releases](https://github.com/VenenoSix24/localtype/releases) 页面下载预编译好的安装包：
+### 桌面端
 
-- **Windows / macOS / Linux**: 下载对应系统的安装文件并运行。
-- **Android / ~~iOS~~**: 下载对应系统文件至手机安装。
+| 平台 | 架构 / 说明 | 下载地址 |
+|---|---|---|
+| **Windows** | 64 位 | [EXE 安装包](https://github.com/VenenoSix24/localtype/releases/download/v1.3.0/LocalType-1.3.0-windows-x64-setup.exe) ｜ [MSI 安装包](https://github.com/VenenoSix24/localtype/releases/download/v1.3.0/LocalType-1.3.0-windows-x64.msi) |
+| **Windows** | 32 位 | [EXE 安装包](https://github.com/VenenoSix24/localtype/releases/download/v1.3.0/LocalType-1.3.0-windows-x86-setup.exe) ｜ [MSI 安装包](https://github.com/VenenoSix24/localtype/releases/download/v1.3.0/LocalType-1.3.0-windows-x86.msi) |
+| **macOS** | Apple Silicon | [DMG 安装包](https://github.com/VenenoSix24/localtype/releases/download/v1.3.0/LocalType-1.3.0-darwin-aarch64.dmg) |
+| **macOS** | Intel 芯片 | [DMG 安装包](https://github.com/VenenoSix24/localtype/releases/download/v1.3.0/LocalType-1.3.0-darwin-x64.dmg) |
+| **Linux** | x86_64 | [AppImage](https://github.com/VenenoSix24/localtype/releases/download/v1.3.0/LocalType-1.3.0-linux-amd64.AppImage) ｜ [DEB（Ubuntu/Debian）](https://github.com/VenenoSix24/localtype/releases/download/v1.3.0/LocalType-1.3.0-linux-amd64.deb) ｜ [RPM（Fedora/RHEL）](https://github.com/VenenoSix24/localtype/releases/download/v1.3.0/LocalType-1.3.0-linux-x86_64.rpm) |
 
-### 2. 从源代码编译
+### 移动端
+
+| 平台 | 架构 / 说明 | 下载地址 |
+|---|---|---|
+| **Android** | 64 位 ARM（绝大多数手机，推荐） | [arm64-v8a APK](https://github.com/VenenoSix24/localtype/releases/download/v1.3.0/LocalType-1.3.0-arm64-v8a-release.apk) |
+| **Android** | 32 位 ARM（老旧机型） | [armeabi-v7a APK](https://github.com/VenenoSix24/localtype/releases/download/v1.3.0/LocalType-1.3.0-armeabi-v7a-release.apk) |
+| **Android** | x86_64（模拟器 / 平板） | [x86_64 APK](https://github.com/VenenoSix24/localtype/releases/download/v1.3.0/LocalType-1.3.0-x86_64-release.apk) |
+| **iOS** | iOS 26+（需自签 / 侧载安装） | [LocalType.ipa](https://github.com/VenenoSix24/localtype-ios/releases/download/v1.1.0/LocalType-v1.1.0.ipa)（[iOS 仓库](https://github.com/VenenoSix24/localtype-ios/releases/latest)） |
+
+## 从源代码编译
 
 如果您希望自行构建项目，请确保已安装 `Rust`, `Node.js` 和 `Flutter SDK`。
 
