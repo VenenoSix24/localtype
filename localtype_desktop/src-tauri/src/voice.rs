@@ -100,13 +100,13 @@ impl VoiceController {
             "voice-state",
             json!({ "state": state, "message": message }),
         );
-        // 全局小图标：灰=等待手机，绿闪=语音正常，红=失败
+        // 全局小图标：灰=基础态，绿闪=手机已连接正在用语音，红=失败，识别完成立即消失
         match state {
-            "connecting" => crate::overlay::set_state(&self.app, crate::overlay::GRAY, None),
-            "listening" | "processing" => {
+            // 指令已成功发给手机（说明连接正常）→ 立即绿色，不等识别结果
+            "connecting" | "listening" | "processing" => {
                 crate::overlay::set_state(&self.app, crate::overlay::GREEN, None)
             }
-            "done" => crate::overlay::set_state(&self.app, crate::overlay::GREEN, Some(1300)),
+            "done" => crate::overlay::hide(&self.app),
             "warning" | "error" => {
                 crate::overlay::set_state(&self.app, crate::overlay::RED, Some(3000))
             }
@@ -168,6 +168,9 @@ impl VoiceController {
                 }
             }
         }
+
+        // 按下的瞬间先显示灰色（基础态），随后按连接结果变绿/红
+        crate::overlay::set_state(&self.app, crate::overlay::GRAY, None);
 
         let config = self.config();
         let device = match self.target_device() {

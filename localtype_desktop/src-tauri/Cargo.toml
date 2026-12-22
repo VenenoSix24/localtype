@@ -1,6 +1,6 @@
 [package]
 name = "LocalType"
-version = "2026.12.22-3"
+version = "2026.12.22-4"
 description = "手机到电脑的无缝打字工具"
 authors = ["LocalType"]
 edition = "2021"

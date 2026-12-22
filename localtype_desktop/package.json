@@ -1,7 +1,7 @@
 {
   "name": "localtype_desktop",
   "private": true,
-  "version": "2026.12.22-3",
+  "version": "2026.12.22-4",
   "type": "module",
   "scripts": {
     "dev": "vite",
