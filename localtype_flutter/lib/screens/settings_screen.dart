@@ -6,6 +6,9 @@ import '../utils/update_dialog.dart';
 import 'settings_device_screen.dart';
 import 'settings_appearance_screen.dart';
 import 'settings_typing_screen.dart';
+import 'file_transfer_screen.dart';
+import 'camera_stream_screen.dart';
+import 'remote_control_screen.dart';
 
 class SettingsScreen extends StatelessWidget {
   const SettingsScreen({super.key});
@@ -51,6 +54,33 @@ class SettingsScreen extends StatelessWidget {
           const SizedBox(height: 16),
           _buildMenuCard(
             context,
+            icon: Icons.folder_shared_rounded,
+            title: '文件传输',
+            subtitle: '手机与电脑双向互传文件',
+            color: Colors.green,
+            destination: const FileTransferScreen(),
+          ),
+          const SizedBox(height: 16),
+          _buildMenuCard(
+            context,
+            icon: Icons.videocam_rounded,
+            title: '摄像头推流',
+            subtitle: '把手机画面实时发送到电脑预览',
+            color: Colors.pink,
+            destination: const CameraStreamScreen(),
+          ),
+          const SizedBox(height: 16),
+          _buildMenuCard(
+            context,
+            icon: Icons.desktop_windows_rounded,
+            title: '远程控制',
+            subtitle: '查看/操作电脑屏幕、电源音量、手机投屏到电脑',
+            color: Colors.cyan,
+            destination: const RemoteControlScreen(),
+          ),
+          const SizedBox(height: 16),
+          _buildMenuCard(
+            context,
             icon: Icons.palette_rounded,
             title: '界面与外观',
             subtitle: '深色模式、主题配色、气泡样式',
@@ -62,34 +92,14 @@ class SettingsScreen extends StatelessWidget {
             context,
             icon: Icons.info_outline_rounded,
             title: '软件版本',
-            subtitle: provider.isCheckingUpdate
-                ? '正在检查更新...'
-                : '当前版本 v${provider.currentVersion} · 点击检查更新',
+            subtitle: '当前版本 v${provider.currentVersion} · 不自动更新，点击手动检查',
             color: Colors.teal,
-            trailing: provider.isCheckingUpdate
-                ? SizedBox(
-                    width: 18,
-                    height: 18,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 2,
-                      color: theme.colorScheme.primary,
-                    ),
-                  )
-                : Icon(
-                    Icons.refresh_rounded,
-                    size: 20,
-                    color: theme.colorScheme.outline,
-                  ),
             onTap: () async {
               if (provider.isCheckingUpdate) return;
               await provider.checkForUpdate();
               if (!context.mounted) return;
               final info = provider.updateInfo;
-              if (provider.updateError != null) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(content: Text('检查更新失败，请检查网络')),
-                );
-              } else if (info != null && info.available) {
+              if (info != null && info.available) {
                 showUpdateDialog(context, provider, info);
               } else {
                 ScaffoldMessenger.of(context).showSnackBar(
@@ -106,10 +116,7 @@ class SettingsScreen extends StatelessWidget {
             subtitle: '在 GitHub 上查看本项目源码',
             color: Colors.indigo,
             onTap: () {
-              launchUrl(
-                Uri.parse('https://github.com/VenenoSix24/localtype'),
-                mode: LaunchMode.externalApplication,
-              );
+              launchUrl(Uri.parse('https://github.com/VenenoSix24/localtype'));
             },
           ),
           const SizedBox(height: 48),
@@ -137,7 +144,6 @@ class SettingsScreen extends StatelessWidget {
     required Color color,
     Widget? destination,
     VoidCallback? onTap,
-    Widget? trailing,
   }) {
     final theme = Theme.of(context);
     return Container(
@@ -196,14 +202,13 @@ class SettingsScreen extends StatelessWidget {
                     ],
                   ),
                 ),
-                trailing ??
-                    Icon(
-                      onTap != null
-                          ? Icons.open_in_new_rounded
-                          : Icons.chevron_right_rounded,
-                      size: 20,
-                      color: theme.colorScheme.outline,
-                    ),
+                Icon(
+                  onTap != null
+                      ? Icons.open_in_new_rounded
+                      : Icons.chevron_right_rounded,
+                  size: 20,
+                  color: theme.colorScheme.outline,
+                ),
               ],
             ),
           ),

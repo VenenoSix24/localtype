@@ -30,7 +30,7 @@ class SettingsAppearanceScreen extends StatelessWidget {
                       color: theme.colorScheme.primary),
                   title: const Text('深色模式'),
                   subtitle: Text(
-                    provider.isDarkMode ? '已开启' : '已关闭',
+                    provider.isDarkMode ? '夜间护眼' : '明亮清晰',
                     style: TextStyle(color: theme.colorScheme.onSurfaceVariant),
                   ),
                   value: provider.isDarkMode,
@@ -42,7 +42,7 @@ class SettingsAppearanceScreen extends StatelessWidget {
                       color: theme.colorScheme.primary),
                   title: const Text('主题配色'),
                   subtitle: Text(
-                    provider.useDynamicColor ? '动态取色已开启' : '自定义配色',
+                    provider.useDynamicColor ? '动态取色已开启' : '点击选择主题颜色',
                     style: TextStyle(
                         color: theme.colorScheme.onSurfaceVariant,
                         fontSize: 13),

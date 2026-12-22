@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>LocalType 状态</title>
+<style>
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: transparent;
+    overflow: hidden;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+  #wrap {
+    height: 100vh;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  #badge {
+    width: 58px;
+    height: 58px;
+    border-radius: 50%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: rgba(14, 18, 26, 0.86);
+    border: 1.5px solid rgba(255, 255, 255, 0.16);
+    opacity: 0;
+    transform: scale(0.82);
+    transition: opacity 160ms ease, transform 200ms cubic-bezier(0.2, 0.8, 0.2, 1);
+    color: #9ca3af;
+  }
+  #badge.show {
+    opacity: 1;
+    transform: scale(1);
+  }
+  #badge svg {
+    width: 28px;
+    height: 28px;
+    stroke: currentColor;
+    fill: none;
+    stroke-width: 1.9;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+
+  /* 灰色：已按下，等待手机 */
+  #badge.gray { color: #9ca3af; }
+  /* 绿色闪烁：正在正常使用语音 */
+  #badge.green {
+    color: #22c55e;
+    border-color: rgba(34, 197, 94, 0.55);
+    animation: pulse 900ms ease-in-out infinite;
+  }
+  /* 红色：失败 */
+  #badge.red {
+    color: #ef4444;
+    border-color: rgba(239, 68, 68, 0.6);
+    box-shadow: 0 0 16px rgba(239, 68, 68, 0.35);
+  }
+
+  @keyframes pulse {
+    0%, 100% { opacity: 0.4; box-shadow: 0 0 0 rgba(34, 197, 94, 0); }
+    50% { opacity: 1; box-shadow: 0 0 18px rgba(34, 197, 94, 0.55); }
+  }
+</style>
+</head>
+<body>
+  <div id="wrap">
+    <div id="badge" class="gray">
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <rect x="9" y="2.5" width="6" height="11" rx="3"></rect>
+        <path d="M5 11a7 7 0 0 0 14 0"></path>
+        <path d="M12 18v3"></path>
+      </svg>
+    </div>
+  </div>
+  <script>
+    const badge = document.getElementById('badge');
+
+    /** 由 Rust 调用：state = gray | green | red */
+    window.setOverlay = function (payload) {
+      const state = (payload && payload.state) || 'gray';
+      badge.className = 'show ' + state;
+    };
+
+    window.hideOverlay = function () {
+      badge.className = badge.className.replace('show', '').trim();
+    };
+  </script>
+</body>
+</html>

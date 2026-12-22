@@ -1,5 +1,9 @@
 allprojects {
     repositories {
+        // 国内镜像优先，避免 dl.google.com 超时
+        maven { url = uri("https://maven.aliyun.com/repository/google") }
+        maven { url = uri("https://maven.aliyun.com/repository/central") }
+        maven { url = uri("https://maven.aliyun.com/repository/gradle-plugin") }
         google()
         mavenCentral()
     }

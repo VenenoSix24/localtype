@@ -47,3 +47,7 @@ localtype_rust/
 TypeBridge V1 spec.md
 Icon-Default-1024x1024@2x.png
 test_update_api.py
+
+# 本地进度/AI 协作记录（不随仓库发布）
+PROGRESS.md
+PROJECT_MEMORY.md
