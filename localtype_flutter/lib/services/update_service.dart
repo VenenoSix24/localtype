@@ -44,7 +44,7 @@ class UpdateService {
     final latestVersion = tagName.replaceFirst('v', '');
     final releaseNotes = data['body'] as String? ?? '';
 
-    if (_compareVersions(latestVersion, currentVersion) <= 0) {
+    if (compareVersions(latestVersion, currentVersion) <= 0) {
       return UpdateInfo(
         currentVersion: currentVersion,
         latestVersion: latestVersion,
@@ -96,13 +96,17 @@ class UpdateService {
     return anyApk?['browser_download_url'] as String? ?? '';
   }
 
-  static int _compareVersions(String a, String b) {
-    // 去除 pre-release 后缀（如 "1.2.3-beta" → "1.2.3"）
-    final cleanA = a.split('-').first;
-    final cleanB = b.split('-').first;
-    final aParts = cleanA.split('.').map((s) => int.tryParse(s) ?? 0).toList();
-    final bParts = cleanB.split('.').map((s) => int.tryParse(s) ?? 0).toList();
-    for (var i = 0; i < 3; i++) {
+  /// 比较版本号（a > b 返回正数，相等返回 0，a < b 返回负数）
+  /// 支持 `1.2.3`、`1.2.6-beta`、`2026.12.22-4` 等写法：按 `.` `-` `+` 分段，非数字段按 0 处理
+  static int compareVersions(String a, String b) {
+    List<int> parts(String s) => s
+        .split(RegExp(r'[.\-+]'))
+        .map((p) => int.tryParse(p) ?? 0)
+        .toList();
+    final aParts = parts(a);
+    final bParts = parts(b);
+    final len = aParts.length > bParts.length ? aParts.length : bParts.length;
+    for (var i = 0; i < len; i++) {
       final aVal = i < aParts.length ? aParts[i] : 0;
       final bVal = i < bParts.length ? bParts[i] : 0;
       if (aVal != bVal) return aVal.compareTo(bVal);
