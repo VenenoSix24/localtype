@@ -1,30 +1,45 @@
 @import "tailwindcss";
 
+/* LocalType 设计系统 - 基于 Vision OS / 现代原生风格 */
 @theme {
+  /* 核心背景：磨砂玻璃体系 */
   --color-bg-deep: #F5F5F7;
+  /* 浅色模式：偏白基底 */
   --color-bg-glass: rgba(255, 255, 255, 0.72);
+  /* 高透玻璃感 */
   --color-bg-card: rgba(255, 255, 255, 0.65);
+  /* 悬浮卡片 */
   --color-bg-card-hover: rgba(255, 255, 255, 0.85);
 
+  /* 边框与光效 */
   --color-border-subtle: rgba(0, 0, 0, 0.05);
   --color-border-active: rgba(0, 0, 0, 0.12);
   --color-shadow-glass: 0 8px 32px rgba(0, 0, 0, 0.08);
+  /* Soft diffuse shadow */
 
+  /* 文本系统 - San Francisco / 苹方 */
   --color-text-primary: #1D1D1F;
+  /* 苹果黑 */
   --color-text-secondary: #86868B;
+  /* 苹果灰 */
   --color-text-muted: #AEAEB2;
 
+  /* 功能色 */
   --color-accent-blue: #007AFF;
+  /* 系统蓝 */
   --color-accent-green: #34C759;
+  /* 系统绿 */
   --color-accent-destruct: #FF3B30;
-  --color-accent-purple: #AF52DE;
+  /* 系统红 */
 
   --font-heading: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", sans-serif;
   --font-body: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", sans-serif;
 
+  /* 动画曲线 */
   --ease-spring: cubic-bezier(0.25, 0.8, 0.25, 1);
 }
 
+/* 深色模式覆盖 */
 :root.dark {
   --color-bg-deep: #000000;
   --color-bg-glass: rgba(28, 28, 30, 0.75);
@@ -40,7 +55,6 @@
   --color-text-muted: #636366;
 
   --color-accent-blue: #0A84FF;
-  --color-accent-purple: #BF5AF2;
 }
 
 body {
@@ -53,6 +67,15 @@ body {
   overflow: hidden;
   user-select: none;
   transition: background-color 0.3s ease;
+}
+
+/* Glass 实用类 - 核心磨砂效果 */
+.glass-panel {
+  background: var(--color-bg-glass);
+  backdrop-filter: blur(24px) saturate(180%);
+  -webkit-backdrop-filter: blur(24px) saturate(180%);
+  border: 1px solid var(--color-border-subtle);
+  box-shadow: var(--color-shadow-glass);
 }
 
 .glass-card {
@@ -71,6 +94,46 @@ body {
   box-shadow: 0 12px 24px rgba(0, 0, 0, 0.06);
 }
 
+/* 波形动画 */
+.waveform-bar {
+  width: 4px;
+  background-color: var(--color-accent-blue);
+  border-radius: 2px;
+  animation: wave 1.2s ease-in-out infinite;
+  opacity: 0.6;
+}
+
+@keyframes wave {
+
+  0%,
+  100% {
+    height: 8px;
+    opacity: 0.4;
+  }
+
+  50% {
+    height: 24px;
+    opacity: 1;
+  }
+}
+
+/* 浮动动画 */
+@keyframes levitate {
+
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+
+  50% {
+    transform: translateY(-8px);
+  }
+}
+
+.animate-levitate {
+  animation: levitate 4s ease-in-out infinite;
+}
+
 .scrollbar-none::-webkit-scrollbar {
   display: none;
 }
@@ -80,6 +143,7 @@ body {
   scrollbar-width: none;
 }
 
+/* 基础动画 */
 @keyframes scale-in {
   0% {
     transform: scale(0.95);

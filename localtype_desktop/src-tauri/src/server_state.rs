@@ -3,25 +3,15 @@ use std::{
     fs::{self, File},
     io::BufReader,
     path::PathBuf,
-    sync::{
-        atomic::{AtomicU64, Ordering},
-        Arc, Mutex,
-    },
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
 use directories::ProjectDirs;
 use rand::Rng;
 use serde::{Deserialize, Serialize};
+use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::sync::mpsc;
-
-pub const DEFAULT_WSS_PORT: u16 = 8765;
-const PAIRING_CODE_TTL_SECS: u64 = 60;
-const MAX_PAIRING_ATTEMPTS: u8 = 5;
-
-fn default_wss_port() -> u16 {
-    DEFAULT_WSS_PORT
-}
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct TrustedClient {
@@ -32,15 +22,45 @@ pub struct TrustedClient {
     pub token: String,
 }
 
+fn default_voice_hotkey() -> String {
+    "Ctrl+Win+Alt".to_string()
+}
+
+fn default_voice_mode() -> String {
+    "inject".to_string()
+}
+
+/// 发往某个已连接设备的出站消息（JSON 文本或二进制帧）
+#[derive(Clone, Debug)]
+pub enum Outbound {
+    Text(String),
+    Binary(Vec<u8>),
+}
+
+pub type ConnSender = mpsc::UnboundedSender<Outbound>;
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct AppConfig {
     pub device_name: String,
     pub server_id: String,
     pub discovery_interface: Option<String>,
-    #[serde(default = "default_wss_port")]
-    pub port: u16,
     #[serde(default)]
     pub skipped_version: Option<String>,
+    /// 语音输入热键，如 "Ctrl+Win+Alt"
+    #[serde(default = "default_voice_hotkey")]
+    pub voice_hotkey: String,
+    /// 语音输出模式：inject（转为文字注入）| virtual_mic | both
+    #[serde(default = "default_voice_mode")]
+    pub voice_mode: String,
+    /// 虚拟麦克风输出设备名（包含匹配，默认 CABLE Input）
+    #[serde(default)]
+    pub audio_output_device: Option<String>,
+    /// ASR 模型目录（为空则使用默认目录）
+    #[serde(default)]
+    pub asr_model_dir: Option<String>,
+    /// 文件接收目录（为空则使用默认 Downloads/LocalType）
+    #[serde(default)]
+    pub files_receive_dir: Option<String>,
 }
 
 impl Default for AppConfig {
@@ -51,42 +71,25 @@ impl Default for AppConfig {
                 .unwrap_or_else(|_| "LocalType Desktop".to_string()),
             server_id: uuid::Uuid::new_v4().to_string(),
             discovery_interface: None,
-            port: DEFAULT_WSS_PORT,
             skipped_version: None,
+            voice_hotkey: default_voice_hotkey(),
+            voice_mode: default_voice_mode(),
+            audio_output_device: None,
+            asr_model_dir: None,
+            files_receive_dir: None,
         }
     }
-}
-
-#[derive(Clone, Debug)]
-pub struct PendingPairCode {
-    pub code: String,
-    pub expires_at: Instant,
-    pub attempts: u8,
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub enum PairingVerifyError {
-    Expired,
-    Invalid,
-    TooManyAttempts,
-}
-
-#[derive(Serialize, Clone, Debug)]
-pub struct ServerRuntimeStatus {
-    pub running: bool,
-    pub port: u16,
-    pub error: Option<String>,
 }
 
 #[derive(Clone)]
 pub struct ServerState {
     pub trusted_clients: Arc<Mutex<HashMap<String, TrustedClient>>>,
     pub config: Arc<Mutex<AppConfig>>,
-    pub pending_pair_codes: Arc<Mutex<HashMap<String, PendingPairCode>>>,
-    pub active_sessions: Arc<Mutex<HashMap<String, (String, u64)>>>,
-    pub active_connections: Arc<Mutex<HashMap<String, mpsc::UnboundedSender<String>>>>,
-    pub pending_pair_connections: Arc<Mutex<HashMap<String, mpsc::UnboundedSender<String>>>>,
-    pub runtime_status: Arc<Mutex<ServerRuntimeStatus>>,
+    pub pending_pair_codes: Arc<Mutex<HashMap<String, (String, Instant)>>>,
+    pub active_sessions: Arc<Mutex<HashMap<String, (String, u64)>>>, // device_id -> (IP, session_id)
+    pub active_connections: Arc<Mutex<HashMap<String, ConnSender>>>, // device_id -> sender
+    /// 最近一次认证成功的设备（语音指令默认发送目标）
+    pub last_device: Arc<Mutex<Option<String>>>,
     pub session_counter: Arc<AtomicU64>,
     devices_path: PathBuf,
     config_path: PathBuf,
@@ -96,46 +99,29 @@ impl ServerState {
     pub fn new() -> Self {
         let proj_dirs = ProjectDirs::from("com", "localtype", "desktop")
             .expect("Could not determine config directory");
-        Self::from_dir(proj_dirs.config_dir().to_path_buf())
-    }
-
-    pub fn from_dir(config_dir: PathBuf) -> Self {
-        fs::create_dir_all(&config_dir).ok();
-
+        let config_dir = proj_dirs.config_dir();
+        fs::create_dir_all(config_dir).ok();
+        
         let devices_path = config_dir.join("trusted_devices.json");
         let config_path = config_dir.join("config.json");
 
-        let trusted_clients =
-            Self::load_trusted_clients(&devices_path).unwrap_or_else(|_| HashMap::new());
+        let trusted_clients = Self::load_trusted_clients(&devices_path)
+            .unwrap_or_else(|_| HashMap::new());
+            
+        let config = Self::load_config(&config_path)
+            .unwrap_or_default();
 
-        let (config, should_persist_config) = match Self::load_config(&config_path) {
-            Some(cfg) => (cfg, false),
-            None => (AppConfig::default(), true),
-        };
-        let initial_port = config.port;
-
-        let state = ServerState {
+        ServerState {
             trusted_clients: Arc::new(Mutex::new(trusted_clients)),
             config: Arc::new(Mutex::new(config)),
             pending_pair_codes: Arc::new(Mutex::new(HashMap::new())),
             active_sessions: Arc::new(Mutex::new(HashMap::new())),
             active_connections: Arc::new(Mutex::new(HashMap::new())),
-            pending_pair_connections: Arc::new(Mutex::new(HashMap::new())),
-            runtime_status: Arc::new(Mutex::new(ServerRuntimeStatus {
-                running: false,
-                port: initial_port,
-                error: None,
-            })),
+            last_device: Arc::new(Mutex::new(None)),
             session_counter: Arc::new(AtomicU64::new(0)),
             devices_path,
             config_path,
-        };
-
-        if should_persist_config {
-            let _ = state.save_config();
         }
-
-        state
     }
 
     pub fn next_session_id(&self) -> u64 {
@@ -173,57 +159,30 @@ impl ServerState {
         let clients = self.trusted_clients.lock().unwrap();
         clients
             .get(device_id)
-            .map(|c| c.alias.clone().unwrap_or_else(|| c.name.clone()))
+            .map(|c| c.alias.clone().unwrap_or(c.name.clone()))
             .unwrap_or_else(|| device_id.to_string())
     }
 
     pub fn is_trusted(&self, client_id: &str, token: &str) -> bool {
         let clients = self.trusted_clients.lock().unwrap();
-        clients
-            .get(client_id)
-            .map(|client| client.token == token)
-            .unwrap_or(false)
+        if let Some(client) = clients.get(client_id) {
+            return client.token == token;
+        }
+        false
     }
 
     pub fn generate_pairing_code(&self, client_id: &str) -> String {
         let mut rng = rand::thread_rng();
         let code: String = (0..6).map(|_| rng.gen_range(0..10).to_string()).collect();
 
-        let now = Instant::now();
         let mut pending = self.pending_pair_codes.lock().unwrap();
-        pending.retain(|_, item| item.expires_at > now);
         pending.insert(
             client_id.to_string(),
-            PendingPairCode {
-                code: code.clone(),
-                expires_at: now + Duration::from_secs(PAIRING_CODE_TTL_SECS),
-                attempts: 0,
-            },
+            (code.clone(), Instant::now() + Duration::from_secs(60)),
         );
 
         log::info!("==== 配对码: {} (设备: {}) ====", code, client_id);
         code
-    }
-
-    pub fn register_pending_pairing(&self, client_id: &str, tx: mpsc::UnboundedSender<String>) {
-        let mut pending_conns = self.pending_pair_connections.lock().unwrap();
-        pending_conns.insert(client_id.to_string(), tx);
-    }
-
-    pub fn unregister_pending_pairing(&self, client_id: &str) {
-        let mut pending_conns = self.pending_pair_connections.lock().unwrap();
-        pending_conns.remove(client_id);
-    }
-
-    pub fn cancel_pairing(&self, client_id: &str) {
-        let mut pending = self.pending_pair_codes.lock().unwrap();
-        pending.remove(client_id);
-        drop(pending);
-
-        let mut pending_conns = self.pending_pair_connections.lock().unwrap();
-        if let Some(tx) = pending_conns.remove(client_id) {
-            let _ = tx.send("pairing_cancelled".to_string());
-        }
     }
 
     pub fn verify_pairing_code(
@@ -232,141 +191,76 @@ impl ServerState {
         code: &str,
         client_name: &str,
         os: Option<String>,
-    ) -> Result<String, PairingVerifyError> {
+    ) -> Option<String> {
         let mut pending = self.pending_pair_codes.lock().unwrap();
 
-        let entry = match pending.get_mut(client_id) {
-            Some(entry) => entry,
-            None => return Err(PairingVerifyError::Expired),
-        };
-
-        if Instant::now() > entry.expires_at {
-            pending.remove(client_id);
-            return Err(PairingVerifyError::Expired);
-        }
-
-        if entry.code != code {
-            entry.attempts += 1;
-            if entry.attempts >= MAX_PAIRING_ATTEMPTS {
+        if let Some((stored_code, expiry)) = pending.get(client_id) {
+            if Instant::now() > *expiry {
                 pending.remove(client_id);
-                return Err(PairingVerifyError::TooManyAttempts);
+                return None;
             }
-            return Err(PairingVerifyError::Invalid);
-        }
+            if stored_code == code {
+                let token: String = rand::thread_rng()
+                    .sample_iter(&rand::distributions::Alphanumeric)
+                    .take(32)
+                    .map(char::from)
+                    .collect();
 
-        let token: String = rand::thread_rng()
-            .sample_iter(&rand::distributions::Alphanumeric)
-            .take(32)
-            .map(char::from)
-            .collect();
+                let mut clients = self.trusted_clients.lock().unwrap();
+                clients.insert(
+                    client_id.to_string(),
+                    TrustedClient {
+                        id: client_id.to_string(),
+                        name: client_name.to_string(),
+                        alias: None,
+                        os,
+                        token: token.clone(),
+                    },
+                );
 
-        let mut clients = self.trusted_clients.lock().unwrap();
-        let existing_alias = clients.get(client_id).and_then(|c| c.alias.clone());
-        clients.insert(
-            client_id.to_string(),
-            TrustedClient {
-                id: client_id.to_string(),
-                name: client_name.to_string(),
-                alias: existing_alias,
-                os,
-                token: token.clone(),
-            },
-        );
-
-        drop(clients);
-        let _ = self.save_trusted_clients();
-        pending.remove(client_id);
-        Ok(token)
-    }
-
-    /// 注册活跃会话并踢出该设备的旧连接
-    pub fn register_active_session(
-        &self,
-        device_id: &str,
-        ip: String,
-        session_id: u64,
-        tx: mpsc::UnboundedSender<String>,
-    ) -> i32 {
-        let active_count = {
-            let mut active = self.active_sessions.lock().unwrap();
-            active.insert(device_id.to_string(), (ip, session_id));
-            active.len() as i32
-        };
-
-        let old_tx = {
-            let mut connections = self.active_connections.lock().unwrap();
-            connections.insert(device_id.to_string(), tx)
-        };
-
-        if let Some(old_tx) = old_tx {
-            let _ = old_tx.send("kick".to_string());
-        }
-
-        active_count
-    }
-
-    /// 注销活跃会话并返回剩余连接数与任一在线设备名称
-    pub fn unregister_active_session(
-        &self,
-        device_id: &str,
-        session_id: u64,
-    ) -> (i32, Option<String>) {
-        let (active_count, remaining_id) = {
-            let mut active = self.active_sessions.lock().unwrap();
-            if let Some((_, sid)) = active.get(device_id) {
-                if *sid == session_id {
-                    active.remove(device_id);
-                    self.active_connections.lock().unwrap().remove(device_id);
-                }
+                drop(clients);
+                let _ = self.save_trusted_clients();
+                pending.remove(client_id);
+                return Some(token);
             }
-            (active.len() as i32, active.keys().next().cloned())
-        };
-
-        let remaining_name = remaining_id.map(|id| self.get_client_display_name(&id));
-        (active_count, remaining_name)
+        }
+        None
     }
 
+    /// 获取已信任设备列表（用于前端展示）
     pub fn get_device_list(&self) -> Vec<TrustedClient> {
         let clients = self.trusted_clients.lock().unwrap();
         clients.values().cloned().collect()
     }
 
+    /// 移除已信任设备
     pub fn remove_device(&self, device_id: &str) {
         let mut clients = self.trusted_clients.lock().unwrap();
         clients.remove(device_id);
         drop(clients);
         let _ = self.save_trusted_clients();
-
+        
+        // 同时也尝试断开活跃连接并正式通知解除配对
         self.unpair_device(device_id);
     }
 
+    /// 断开特定设备的连接并发送解除配对通知
     pub fn unpair_device(&self, device_id: &str) {
         let mut connections = self.active_connections.lock().unwrap();
         if let Some(tx) = connections.remove(device_id) {
-            let _ = tx.send("unpaired".to_string());
+            let _ = tx.send(Outbound::Text("unpaired".to_string()));
         }
     }
 
-    /// 通知所有在线连接端口已变更并断开旧会话
-    pub fn notify_port_changed(&self, new_port: u16) {
-        let active_txs: Vec<_> = {
-            let mut connections = self.active_connections.lock().unwrap();
-            connections.drain().map(|(_, tx)| tx).collect()
-        };
-        let cmd = format!("port_changed:{}", new_port);
-        for tx in active_txs {
-            let _ = tx.send(cmd.clone());
-        }
-
-        let pending_txs: Vec<_> = {
-            let mut pending = self.pending_pair_connections.lock().unwrap();
-            pending.drain().map(|(_, tx)| tx).collect()
-        };
-        for tx in pending_txs {
-            let _ = tx.send("kick".to_string());
+    /// 仅断开旧连接（重连场景）
+    pub fn kick_device(&self, device_id: &str) {
+        let mut connections = self.active_connections.lock().unwrap();
+        if let Some(tx) = connections.remove(device_id) {
+            let _ = tx.send(Outbound::Text("kick".to_string()));
         }
     }
 
+    /// 更新设备操作系统信息
     pub fn update_client_os(&self, device_id: &str, os: &str) {
         let mut clients = self.trusted_clients.lock().unwrap();
         if let Some(client) = clients.get_mut(device_id) {
@@ -376,128 +270,5 @@ impl ServerState {
                 let _ = self.save_trusted_clients();
             }
         }
-    }
-
-    pub fn set_runtime_status(&self, running: bool, port: u16, error: Option<String>) -> ServerRuntimeStatus {
-        let status = ServerRuntimeStatus { running, port, error };
-        *self.runtime_status.lock().unwrap() = status.clone();
-        status
-    }
-
-    pub fn get_runtime_status(&self) -> ServerRuntimeStatus {
-        self.runtime_status.lock().unwrap().clone()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn temp_dir(label: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "localtype_test_{}_{}",
-            label,
-            uuid::Uuid::new_v4()
-        ));
-        fs::create_dir_all(&dir).unwrap();
-        dir
-    }
-
-    #[test]
-    fn persists_server_id_on_first_startup() {
-        let dir = temp_dir("server_id");
-        let first = ServerState::from_dir(dir.clone());
-        let first_id = first.config.lock().unwrap().server_id.clone();
-
-        let second = ServerState::from_dir(dir.clone());
-        let second_id = second.config.lock().unwrap().server_id.clone();
-
-        assert_eq!(first_id, second_id);
-        assert_eq!(second.config.lock().unwrap().port, DEFAULT_WSS_PORT);
-        let _ = fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn pairing_code_locks_after_max_failed_attempts() {
-        let dir = temp_dir("pairing_lock");
-        let state = ServerState::from_dir(dir.clone());
-        let code = state.generate_pairing_code("dev-1");
-        let wrong = if code == "000000" { "111111" } else { "000000" };
-
-        for _ in 0..(MAX_PAIRING_ATTEMPTS - 1) {
-            assert_eq!(
-                state.verify_pairing_code("dev-1", wrong, "Phone", None),
-                Err(PairingVerifyError::Invalid)
-            );
-        }
-
-        assert_eq!(
-            state.verify_pairing_code("dev-1", wrong, "Phone", None),
-            Err(PairingVerifyError::TooManyAttempts)
-        );
-        assert_eq!(
-            state.verify_pairing_code("dev-1", &code, "Phone", None),
-            Err(PairingVerifyError::Expired)
-        );
-        let _ = fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn cancel_pairing_invalidates_code() {
-        let dir = temp_dir("pairing_cancel");
-        let state = ServerState::from_dir(dir.clone());
-        let code = state.generate_pairing_code("dev-1");
-        state.cancel_pairing("dev-1");
-        assert_eq!(
-            state.verify_pairing_code("dev-1", &code, "Phone", None),
-            Err(PairingVerifyError::Expired)
-        );
-        let _ = fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn register_session_protects_new_connection_from_old_cleanup() {
-        let dir = temp_dir("session_race");
-        let state = ServerState::from_dir(dir.clone());
-        let (tx1, mut rx1) = mpsc::unbounded_channel();
-        let (tx2, _rx2) = mpsc::unbounded_channel();
-
-        let s1 = state.next_session_id();
-        assert_eq!(state.register_active_session("dev-1", "1.1.1.1".into(), s1, tx1), 1);
-
-        let s2 = state.next_session_id();
-        assert_eq!(state.register_active_session("dev-1", "1.1.1.2".into(), s2, tx2), 1);
-        assert_eq!(rx1.try_recv().ok().as_deref(), Some("kick"));
-
-        // Old session cleanup must not remove the new session or its sender.
-        let (count, _) = state.unregister_active_session("dev-1", s1);
-        assert_eq!(count, 1);
-        assert!(state.active_connections.lock().unwrap().contains_key("dev-1"));
-
-        let (count_after, _) = state.unregister_active_session("dev-1", s2);
-        assert_eq!(count_after, 0);
-        assert!(!state.active_connections.lock().unwrap().contains_key("dev-1"));
-        let _ = fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn notifies_clients_on_port_change_and_cancel_pairing() {
-        let dir = temp_dir("port_and_cancel");
-        let state = ServerState::from_dir(dir.clone());
-        let (active_tx, mut active_rx) = mpsc::unbounded_channel();
-        let (pending_tx, mut pending_rx) = mpsc::unbounded_channel();
-
-        let s1 = state.next_session_id();
-        state.register_active_session("dev-1", "1.1.1.1".into(), s1, active_tx);
-        state.generate_pairing_code("dev-2");
-        state.register_pending_pairing("dev-2", pending_tx);
-
-        state.cancel_pairing("dev-2");
-        assert_eq!(pending_rx.try_recv().ok().as_deref(), Some("pairing_cancelled"));
-
-        state.notify_port_changed(9000);
-        assert_eq!(active_rx.try_recv().ok().as_deref(), Some("port_changed:9000"));
-        assert!(state.active_connections.lock().unwrap().is_empty());
-        let _ = fs::remove_dir_all(dir);
     }
 }

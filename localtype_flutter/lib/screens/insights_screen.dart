@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../providers/local_type_provider.dart';
 
+/// 统计看板 —— 字数统计与仪式感数据
 class InsightsScreen extends StatelessWidget {
   const InsightsScreen({super.key});
 
@@ -219,7 +220,7 @@ class InsightsScreen extends StatelessWidget {
           const SizedBox(width: 12),
           Expanded(
             child: Text(
-              '统计数据仅保存在本地',
+              '所有统计数据仅保存在本地，不会上传任何内容',
               style: theme.textTheme.bodySmall?.copyWith(
                 color: theme.colorScheme.onSurfaceVariant,
               ),

@@ -3,6 +3,8 @@ import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import '../providers/local_type_provider.dart';
 
+/// 键盘页面 (聊天流模式)
+/// V1.2.1: 细节优化与交互增强
 class InputScreen extends StatefulWidget {
   const InputScreen({super.key});
 
@@ -13,8 +15,16 @@ class InputScreen extends StatefulWidget {
 class _InputScreenState extends State<InputScreen> {
   final ScrollController _scrollController = ScrollController();
   final FocusNode _focusNode = FocusNode();
-  final Set<String> _selectedIds = {};
-  bool _showPhrases = false;
+  final GlobalKey<AnimatedListState> _listKey = GlobalKey<AnimatedListState>();
+  final Set<String> _selectedIds = {}; // 当前选中的消息 ID 集合
+  int _lastMessageCount = 0;
+  bool _showPhrases = false; // 是否显示快捷短语菜单
+
+  @override
+  void initState() {
+    super.initState();
+    _lastMessageCount = context.read<LocalTypeProvider>().messages.length;
+  }
 
   @override
   void dispose() {
@@ -68,9 +78,10 @@ class _InputScreenState extends State<InputScreen> {
             behavior: SnackBarBehavior.floating,
             duration: const Duration(seconds: 2),
             width: 220,
-            margin: null,
+            margin: null, // width 设置后 margin 需处理
             shape:
                 RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+            // 提示：如果要避开键盘/输入框，可以使用 bottom margin 配合 floating
           ),
         );
         break;
@@ -86,7 +97,7 @@ class _InputScreenState extends State<InputScreen> {
         _clearSelection();
         break;
       case 'resend':
-        for (var m in selectedMessages.reversed) {
+        for (var m in selectedMessages) {
           provider.sendDirectText(m.text);
         }
         _clearSelection();
@@ -101,6 +112,27 @@ class _InputScreenState extends State<InputScreen> {
     final isConnected = provider.status == ConnectionStatus.connected &&
         provider.authStatus == AuthStatus.authenticated;
 
+    // 修复：不在 build 方法中直接操作 AnimatedListState 这种 Mutation 式逻辑
+    if (isConnected) {
+      final currentCount = provider.messages.length;
+      if (currentCount > _lastMessageCount) {
+        final diff = currentCount - _lastMessageCount;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (_listKey.currentState != null) {
+            for (int i = 0; i < diff; i++) {
+              _listKey.currentState!.insertItem(i);
+            }
+          }
+        });
+        _lastMessageCount = currentCount;
+      } else if (currentCount < _lastMessageCount) {
+        // 批量删除时，简单的做法是刷新整体状态或清空后重新分配
+        // 本次优先保证不卡死，TODO: 完善 removeItem 动画细节
+        _lastMessageCount = currentCount;
+      }
+    }
+
+    // 使用 PopScope 拦截手机返回键/手势
     return PopScope(
       canPop: !_isSelectionMode,
       onPopInvokedWithResult: (didPop, result) {
@@ -112,40 +144,33 @@ class _InputScreenState extends State<InputScreen> {
       child: Scaffold(
         backgroundColor: theme.brightness == Brightness.light
             ? theme.colorScheme.primary.withValues(alpha: 0.05)
-            : theme.colorScheme.surfaceContainerLow,
-        appBar: _buildAppBar(context, provider, theme, isConnected),
+            : theme.colorScheme.surfaceContainerLow, // 暗黑模式下背景更深，拉开与气泡的距离
+        appBar: _buildAppBar(context, provider, theme),
         body: !isConnected
             ? _buildDisconnectedView(theme)
             : Stack(
                 children: [
+                  // 聊天内容层：铺满全屏，让内容可以滚动到输入框下方
                   Positioned.fill(
-                    child: ListView.builder(
+                    child: AnimatedList(
+                      key: _listKey,
                       controller: _scrollController,
                       reverse: true,
-                      padding: const EdgeInsets.fromLTRB(16, 20, 16, 80),
-                      itemCount: provider.messages.length,
-                      itemBuilder: (context, index) {
+                      padding: const EdgeInsets.fromLTRB(
+                          16, 20, 16, 80), // 缩短底部留白，使气泡更靠近输入框
+                      initialItemCount: provider.messages.length,
+                      itemBuilder: (context, index, animation) {
+                        if (index >= provider.messages.length) {
+                          return const SizedBox.shrink();
+                        }
                         final message = provider.messages[index];
-                        return _ChatBubble(
-                          key: ValueKey<String>(message.id),
-                          message: message,
-                          provider: provider,
-                          isSelected: _selectedIds.contains(message.id),
-                          isSelectionMode: _isSelectionMode,
-                          onTap: () {
-                            if (_isSelectionMode) {
-                              _toggleSelection(message.id);
-                            }
-                          },
-                          onLongPress: () {
-                            if (!_isSelectionMode) {
-                              _toggleSelection(message.id);
-                            }
-                          },
-                        );
+                        return _buildAnimatedBubble(
+                            context, message, theme, provider, animation);
                       },
                     ),
                   ),
+
+                  // 输入区域层：浮动在最上方，透明背景
                   Positioned(
                     left: 0,
                     right: 0,
@@ -158,8 +183,8 @@ class _InputScreenState extends State<InputScreen> {
     );
   }
 
-  PreferredSizeWidget _buildAppBar(BuildContext context,
-      LocalTypeProvider provider, ThemeData theme, bool isConnected) {
+  PreferredSizeWidget _buildAppBar(
+      BuildContext context, LocalTypeProvider provider, ThemeData theme) {
     return PreferredSize(
       preferredSize: const Size.fromHeight(kToolbarHeight),
       child: AnimatedSwitcher(
@@ -194,14 +219,14 @@ class _InputScreenState extends State<InputScreen> {
                   ),
                   const SizedBox(width: 8),
                 ],
-                surfaceTintColor: Colors.transparent,
+                surfaceTintColor: Colors.transparent, // 防止滚动变色
                 backgroundColor: theme.colorScheme.surface,
               )
             : AppBar(
                 key: const ValueKey('normal_appbar'),
                 centerTitle: true,
                 backgroundColor: theme.colorScheme.surface,
-                surfaceTintColor: Colors.transparent,
+                surfaceTintColor: Colors.transparent, // 防止滚动变色
                 elevation: 0,
                 scrolledUnderElevation: 1,
                 title: Column(
@@ -220,7 +245,7 @@ class _InputScreenState extends State<InputScreen> {
                           width: 6,
                           height: 6,
                           decoration: BoxDecoration(
-                            color: isConnected
+                            color: provider.status == ConnectionStatus.connected
                                 ? theme.colorScheme.primary
                                 : theme.colorScheme.error,
                             shape: BoxShape.circle,
@@ -228,9 +253,11 @@ class _InputScreenState extends State<InputScreen> {
                         ),
                         const SizedBox(width: 6),
                         Text(
-                          isConnected ? '已连接' : '未连接',
+                          provider.status == ConnectionStatus.connected
+                              ? '已连接'
+                              : '未连接',
                           style: theme.textTheme.labelSmall?.copyWith(
-                            color: isConnected
+                            color: provider.status == ConnectionStatus.connected
                                 ? theme.colorScheme.primary
                                 : theme.colorScheme.error,
                             fontWeight: FontWeight.w500,
@@ -275,16 +302,60 @@ class _InputScreenState extends State<InputScreen> {
     );
   }
 
+  Widget _buildAnimatedBubble(
+      BuildContext context,
+      MessageModel message,
+      ThemeData theme,
+      LocalTypeProvider provider,
+      Animation<double> animation) {
+    final curvedAnimation = CurvedAnimation(
+      parent: animation,
+      curve: Curves.easeOutCubic,
+    );
+
+    return FadeTransition(
+      opacity: animation,
+      child: SlideTransition(
+        position: Tween<Offset>(
+          begin: const Offset(0, 0.4),
+          end: Offset.zero,
+        ).animate(curvedAnimation),
+        child: ScaleTransition(
+          scale: curvedAnimation,
+          alignment:
+              message.isSystem ? Alignment.center : Alignment.bottomRight,
+          child: _ChatBubble(
+            message: message,
+            provider: provider,
+            isSelected: _selectedIds.contains(message.id),
+            isSelectionMode: _isSelectionMode,
+            onTap: () {
+              if (_isSelectionMode) {
+                _toggleSelection(message.id);
+              }
+            },
+            onLongPress: () {
+              if (!_isSelectionMode) {
+                _toggleSelection(message.id);
+              }
+            },
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildInputSection(
       BuildContext context, LocalTypeProvider provider, ThemeData theme) {
     return Container(
-      padding: const EdgeInsets.all(16),
+      padding: const EdgeInsets.all(16), // 上下左右边距统一为 16px
       color: Colors.transparent,
       child: SafeArea(
         child: Column(
           mainAxisSize: MainAxisSize.min,
           mainAxisAlignment: MainAxisAlignment.end,
           children: [
+            // 带有动画的垂直弹出菜单 (现在作为 Column 的一部分，解决点击和遮挡问题)
             AnimatedSwitcher(
               duration: const Duration(milliseconds: 350),
               reverseDuration: const Duration(milliseconds: 200),
@@ -310,6 +381,35 @@ class _InputScreenState extends State<InputScreen> {
                   : const SizedBox.shrink(),
             ),
 
+            // 电脑正在调用麦克风时的状态提示
+            if (provider.voiceRecording)
+              Container(
+                margin: const EdgeInsets.only(bottom: 10),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                decoration: BoxDecoration(
+                  color: theme.colorScheme.primary.withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(20),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.mic_rounded,
+                        size: 16, color: theme.colorScheme.primary),
+                    const SizedBox(width: 6),
+                    Text(
+                      '电脑正在使用手机麦克风录音',
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: theme.colorScheme.primary,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+
+            // 通体圆角输入框 (TG 风格)
             Container(
               decoration: BoxDecoration(
                 color: theme.brightness == Brightness.light
@@ -346,8 +446,8 @@ class _InputScreenState extends State<InputScreen> {
                     style: IconButton.styleFrom(
                       backgroundColor: _showPhrases
                           ? theme.colorScheme.primary.withValues(alpha: 0.1)
-                          : Color.lerp(
-                              theme.colorScheme.primary, Colors.white, 0.15),
+                          : Color.lerp(theme.colorScheme.primary, Colors.white,
+                              0.15), // 与气泡同步提亮
                       minimumSize: const Size(40, 40),
                       padding: EdgeInsets.zero,
                     ),
@@ -387,7 +487,7 @@ class _InputScreenState extends State<InputScreen> {
                         enabledBorder: InputBorder.none,
                         focusedBorder: InputBorder.none,
                         contentPadding: EdgeInsets.fromLTRB(12, 12, 12, 12),
-                        fillColor: Colors.transparent,
+                        fillColor: Colors.transparent, // 背景与胶囊背景合一
                         filled: true,
                       ),
                       style: const TextStyle(fontSize: 16),
@@ -406,8 +506,8 @@ class _InputScreenState extends State<InputScreen> {
                     icon: const Icon(Icons.send_rounded, size: 20),
                     color: theme.colorScheme.onPrimary,
                     style: IconButton.styleFrom(
-                      backgroundColor: Color.lerp(
-                          theme.colorScheme.primary, Colors.white, 0.15),
+                      backgroundColor: Color.lerp(theme.colorScheme.primary,
+                          Colors.white, 0.15), // 与气泡同步提亮
                       minimumSize: const Size(40, 40),
                       padding: EdgeInsets.zero,
                     ),
@@ -547,13 +647,6 @@ class _InputScreenState extends State<InputScreen> {
             actions: [
               TextButton(
                 onPressed: () {
-                  if (provider.status != ConnectionStatus.connected ||
-                      provider.authStatus != AuthStatus.authenticated) {
-                    ScaffoldMessenger.of(ctx).showSnackBar(
-                      const SnackBar(content: Text('当前未连接电脑')),
-                    );
-                    return;
-                  }
                   provider.sendText();
                   Navigator.pop(ctx);
                 },
@@ -581,13 +674,60 @@ class _InputScreenState extends State<InputScreen> {
   }
 
   void _showAddPhraseDialog(BuildContext context, LocalTypeProvider provider) {
-    showDialog<void>(
+    final labelCtrl = TextEditingController();
+    final contentCtrl = TextEditingController();
+
+    showDialog(
       context: context,
-      builder: (_) => _InputPhraseDialog(
-        title: '添加快捷短语',
-        confirmLabel: '添加',
-        onSubmit: (label, content) => provider.addPhrase(label, content),
-      ),
+      builder: (ctx) {
+        return AlertDialog(
+          shape:
+              RoundedRectangleBorder(borderRadius: BorderRadius.circular(28)),
+          title: const Text('添加快捷短语'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                controller: labelCtrl,
+                decoration: InputDecoration(
+                  labelText: '标签名',
+                  filled: true,
+                  border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(16)),
+                ),
+              ),
+              const SizedBox(height: 16),
+              TextField(
+                controller: contentCtrl,
+                maxLines: 3,
+                decoration: InputDecoration(
+                  labelText: '内容',
+                  filled: true,
+                  border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(16)),
+                ),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: () {
+                final label = labelCtrl.text.trim();
+                final content = contentCtrl.text.trim();
+                if (label.isNotEmpty && content.isNotEmpty) {
+                  provider.addPhrase(label, content);
+                  Navigator.pop(ctx);
+                }
+              },
+              child: const Text('添加'),
+            ),
+          ],
+        );
+      },
     );
   }
 
@@ -629,16 +769,60 @@ class _InputScreenState extends State<InputScreen> {
 
   void _showEditPhraseDialog(
       BuildContext context, LocalTypeProvider provider, QuickPhrase phrase) {
-    showDialog<void>(
+    final labelCtrl = TextEditingController(text: phrase.label);
+    final contentCtrl = TextEditingController(text: phrase.content);
+
+    showDialog(
       context: context,
-      builder: (_) => _InputPhraseDialog(
-        title: '编辑快捷短语',
-        confirmLabel: '保存修改',
-        initialLabel: phrase.label,
-        initialContent: phrase.content,
-        onSubmit: (label, content) =>
-            provider.updatePhrase(phrase.id, label, content),
-      ),
+      builder: (ctx) {
+        return AlertDialog(
+          shape:
+              RoundedRectangleBorder(borderRadius: BorderRadius.circular(28)),
+          title: const Text('编辑快捷短语'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                controller: labelCtrl,
+                decoration: InputDecoration(
+                  labelText: '标签名',
+                  filled: true,
+                  border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(16)),
+                ),
+              ),
+              const SizedBox(height: 16),
+              TextField(
+                controller: contentCtrl,
+                maxLines: 3,
+                decoration: InputDecoration(
+                  labelText: '内容',
+                  filled: true,
+                  border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(16)),
+                ),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: () {
+                final label = labelCtrl.text.trim();
+                final content = contentCtrl.text.trim();
+                if (label.isNotEmpty && content.isNotEmpty) {
+                  provider.updatePhrase(phrase.id, label, content);
+                  Navigator.pop(ctx);
+                }
+              },
+              child: const Text('保存修改'),
+            ),
+          ],
+        );
+      },
     );
   }
 
@@ -743,7 +927,6 @@ class _ChatBubble extends StatefulWidget {
   final VoidCallback onLongPress;
 
   const _ChatBubble({
-    super.key,
     required this.message,
     required this.provider,
     required this.isSelected,
@@ -786,6 +969,8 @@ class _ChatBubbleState extends State<_ChatBubble> {
     }
 
     final isThemeColor = widget.provider.bubbleColorType == 'primary';
+
+    // 提亮并保持鲜艳度的逻辑
     final vibrantThemeColor =
         Color.lerp(theme.colorScheme.primary, Colors.white, 0.15)!;
 
@@ -800,7 +985,7 @@ class _ChatBubbleState extends State<_ChatBubble> {
     final contentColor = widget.isSelected
         ? theme.colorScheme.onPrimaryContainer
         : isThemeColor
-            ? theme.colorScheme.onPrimary
+            ? theme.colorScheme.onPrimary // 提亮 15% 依然属于深色，白色文字更鲜艳
             : theme.colorScheme.onSurface;
 
     final metadataColor = contentColor.withValues(alpha: 0.7);
@@ -816,10 +1001,11 @@ class _ChatBubbleState extends State<_ChatBubble> {
           duration: const Duration(milliseconds: 250),
           curve: Curves.easeInOutCubic,
           padding: EdgeInsets.only(
-              left: widget.isSelectionMode ? 42 : 16, right: 16),
+              left: widget.isSelectionMode ? 42 : 16, right: 16), // 稍微增加间距给勾选框
           child: Stack(
             clipBehavior: Clip.none,
             children: [
+              // 左侧勾选框 (TG 风格)
               if (widget.isSelectionMode)
                 Positioned(
                   left: -34,
@@ -845,13 +1031,15 @@ class _ChatBubbleState extends State<_ChatBubble> {
                   duration: const Duration(milliseconds: 250),
                   curve: Curves.easeInOutCubic,
                   margin: EdgeInsets.only(
-                      left: widget.isSelectionMode ? 18 : 44),
-                  child: Listener(
-                    onPointerDown: (_) => setState(() => _isPressed = true),
-                    onPointerCancel: (_) => setState(() => _isPressed = false),
-                    onPointerUp: (_) => setState(() => _isPressed = false),
+                      left: widget.isSelectionMode
+                          ? 18
+                          : 44), // 重要：减少 margin 以补偿 padding 的增加，保持总宽度稳定
+                  child: GestureDetector(
+                    onTapDown: (_) => setState(() => _isPressed = true),
+                    onTapCancel: () => setState(() => _isPressed = false),
+                    onTapUp: (_) => setState(() => _isPressed = false),
                     child: AnimatedScale(
-                      scale: _isPressed ? 0.98 : 1.0,
+                      scale: _isPressed ? 0.98 : 1.0, // 减小缩放幅度，使其更稳重
                       duration: const Duration(milliseconds: 100),
                       child: Container(
                         padding: const EdgeInsets.symmetric(
@@ -935,93 +1123,5 @@ class _ChatBubbleState extends State<_ChatBubble> {
         return const Icon(Icons.error_outline_rounded,
             size: 14, color: Colors.red);
     }
-  }
-}
-
-class _InputPhraseDialog extends StatefulWidget {
-  final String title;
-  final String confirmLabel;
-  final String initialLabel;
-  final String initialContent;
-  final void Function(String label, String content) onSubmit;
-
-  const _InputPhraseDialog({
-    required this.title,
-    required this.confirmLabel,
-    this.initialLabel = '',
-    this.initialContent = '',
-    required this.onSubmit,
-  });
-
-  @override
-  State<_InputPhraseDialog> createState() => _InputPhraseDialogState();
-}
-
-class _InputPhraseDialogState extends State<_InputPhraseDialog> {
-  late final TextEditingController _labelCtrl;
-  late final TextEditingController _contentCtrl;
-
-  @override
-  void initState() {
-    super.initState();
-    _labelCtrl = TextEditingController(text: widget.initialLabel);
-    _contentCtrl = TextEditingController(text: widget.initialContent);
-  }
-
-  @override
-  void dispose() {
-    _labelCtrl.dispose();
-    _contentCtrl.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return AlertDialog(
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(28)),
-      title: Text(widget.title),
-      content: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          TextField(
-            controller: _labelCtrl,
-            decoration: InputDecoration(
-              labelText: '标签名',
-              filled: true,
-              border:
-                  OutlineInputBorder(borderRadius: BorderRadius.circular(16)),
-            ),
-          ),
-          const SizedBox(height: 16),
-          TextField(
-            controller: _contentCtrl,
-            maxLines: 3,
-            decoration: InputDecoration(
-              labelText: '内容',
-              filled: true,
-              border:
-                  OutlineInputBorder(borderRadius: BorderRadius.circular(16)),
-            ),
-          ),
-        ],
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: const Text('取消'),
-        ),
-        FilledButton(
-          onPressed: () {
-            final label = _labelCtrl.text.trim();
-            final content = _contentCtrl.text.trim();
-            if (label.isNotEmpty && content.isNotEmpty) {
-              widget.onSubmit(label, content);
-              Navigator.pop(context);
-            }
-          },
-          child: Text(widget.confirmLabel),
-        ),
-      ],
-    );
   }
 }

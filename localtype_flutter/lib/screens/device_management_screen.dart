@@ -45,11 +45,10 @@ class DeviceManagementScreen extends StatelessWidget {
                           color: theme.colorScheme.primary),
                     ),
                     title: Text(
-                      device.displayName,
+                      device.name,
                       style: const TextStyle(fontWeight: FontWeight.bold),
                     ),
-                    subtitle: Text(
-                        '${device.addressLabel} • ${device.os ?? "未知系统"}'),
+                    subtitle: Text('${device.ip} • ${device.os ?? "未知系统"}'),
                     trailing: PopupMenuButton<String>(
                       onSelected: (value) {
                         if (value == 'rename') {
@@ -91,18 +90,35 @@ class DeviceManagementScreen extends StatelessWidget {
 
   void _showRenameDialog(BuildContext context, LocalTypeProvider provider,
       DiscoveredDevice device) {
-    showDialog<void>(
+    final controller = TextEditingController(text: device.name);
+    showDialog(
       context: context,
-      builder: (_) => _RenameDeviceDialog(
-        initialAlias: device.alias ?? '',
-        originalName: device.name,
-        onSave: (newAlias) {
-          provider.renamePairedDevice(
-            device.ip,
-            newAlias,
-            serverId: device.serverId,
-          );
-        },
+      builder: (ctx) => AlertDialog(
+        title: const Text('重命名设备'),
+        content: TextField(
+          controller: controller,
+          autofocus: true,
+          decoration: const InputDecoration(
+            hintText: '输入新的设备名称',
+            border: OutlineInputBorder(),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () {
+              final newName = controller.text.trim();
+              if (newName.isNotEmpty) {
+                provider.renamePairedDevice(device.ip, newName);
+                Navigator.pop(ctx);
+              }
+            },
+            child: const Text('保存'),
+          ),
+        ],
       ),
     );
   }
@@ -115,7 +131,7 @@ class DeviceManagementScreen extends StatelessWidget {
         final dialogTheme = Theme.of(ctx);
         return AlertDialog(
           title: const Text('取消配对'),
-          content: Text('取消与 "${device.displayName}" 的配对？'),
+          content: Text('确认要取消与设备 "${device.name}" 的配对吗？取消后将删除本地授权令牌。'),
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(ctx),
@@ -135,66 +151,6 @@ class DeviceManagementScreen extends StatelessWidget {
           ],
         );
       },
-    );
-  }
-}
-
-class _RenameDeviceDialog extends StatefulWidget {
-  final String initialAlias;
-  final String originalName;
-  final ValueChanged<String> onSave;
-
-  const _RenameDeviceDialog({
-    required this.initialAlias,
-    required this.originalName,
-    required this.onSave,
-  });
-
-  @override
-  State<_RenameDeviceDialog> createState() => _RenameDeviceDialogState();
-}
-
-class _RenameDeviceDialogState extends State<_RenameDeviceDialog> {
-  late final TextEditingController _controller;
-
-  @override
-  void initState() {
-    super.initState();
-    _controller = TextEditingController(text: widget.initialAlias);
-  }
-
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return AlertDialog(
-      title: const Text('重命名设备'),
-      content: TextField(
-        controller: _controller,
-        autofocus: true,
-        decoration: InputDecoration(
-          hintText: widget.originalName,
-          helperText: '留空恢复默认名称',
-          border: const OutlineInputBorder(),
-        ),
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: const Text('取消'),
-        ),
-        FilledButton(
-          onPressed: () {
-            widget.onSave(_controller.text.trim());
-            Navigator.pop(context);
-          },
-          child: const Text('保存'),
-        ),
-      ],
     );
   }
 }

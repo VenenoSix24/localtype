@@ -51,72 +51,36 @@ class SettingsDeviceScreen extends StatelessWidget {
 
   void _showEditDeviceNameDialog(
       BuildContext context, LocalTypeProvider provider) {
-    showDialog<void>(
+    final controller = TextEditingController(text: provider.deviceName);
+    showDialog(
       context: context,
-      builder: (_) => _EditDeviceNameDialog(
-        initialName: provider.deviceName ?? '',
-        onSave: provider.setDeviceName,
+      builder: (ctx) => AlertDialog(
+        title: const Text('修改设备名称'),
+        content: TextField(
+          controller: controller,
+          autofocus: true,
+          decoration: const InputDecoration(
+            hintText: '请输入新的名称',
+            border: OutlineInputBorder(),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () {
+              final name = controller.text.trim();
+              if (name.isNotEmpty) {
+                provider.setDeviceName(name);
+                Navigator.pop(ctx);
+              }
+            },
+            child: const Text('保存'),
+          ),
+        ],
       ),
-    );
-  }
-}
-
-class _EditDeviceNameDialog extends StatefulWidget {
-  final String initialName;
-  final ValueChanged<String> onSave;
-
-  const _EditDeviceNameDialog({
-    required this.initialName,
-    required this.onSave,
-  });
-
-  @override
-  State<_EditDeviceNameDialog> createState() => _EditDeviceNameDialogState();
-}
-
-class _EditDeviceNameDialogState extends State<_EditDeviceNameDialog> {
-  late final TextEditingController _controller;
-
-  @override
-  void initState() {
-    super.initState();
-    _controller = TextEditingController(text: widget.initialName);
-  }
-
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return AlertDialog(
-      title: const Text('修改设备名称'),
-      content: TextField(
-        controller: _controller,
-        autofocus: true,
-        decoration: const InputDecoration(
-          hintText: '请输入新的名称',
-          border: OutlineInputBorder(),
-        ),
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: const Text('取消'),
-        ),
-        FilledButton(
-          onPressed: () {
-            final name = _controller.text.trim();
-            if (name.isNotEmpty) {
-              widget.onSave(name);
-              Navigator.pop(context);
-            }
-          },
-          child: const Text('保存'),
-        ),
-      ],
     );
   }
 }

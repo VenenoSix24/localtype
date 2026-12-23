@@ -2,67 +2,45 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
+import 'dart:typed_data';
 
 import 'package:device_info_plus/device_info_plus.dart';
 import 'package:flutter/material.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:web_socket_channel/io.dart';
-import 'package:web_socket_channel/web_socket_channel.dart';
 
 import '../services/update_service.dart';
+import '../services/voice_service.dart';
+import '../services/file_transfer_service.dart';
+import '../services/audio_share_service.dart';
+import '../services/camera_service.dart';
+import '../services/remote_screen_service.dart';
+import '../services/screen_cast_service.dart';
+import 'package:web_socket_channel/io.dart';
+import 'package:web_socket_channel/web_socket_channel.dart';
 
 enum ConnectionStatus { disconnected, connecting, connected, error }
 
 enum AuthStatus { authenticated, unauthenticated, pairingRequired }
 
+/// 已发现/已配对的设备信息
 class DiscoveredDevice {
   final String ip;
-  final int port;
   final String name;
-  final String? alias;
   final String? os;
   final String? serverId;
   final DateTime discoveredAt;
 
   DiscoveredDevice({
     required this.ip,
-    this.port = LocalTypeProvider.defaultPort,
     required this.name,
-    this.alias,
     this.os,
     this.serverId,
     required this.discoveredAt,
   });
-
-  String get displayName =>
-      (alias != null && alias!.trim().isNotEmpty) ? alias!.trim() : name;
-
-  String get addressLabel =>
-      port == LocalTypeProvider.defaultPort ? ip : '$ip:$port';
-
-  DiscoveredDevice copyWith({
-    String? ip,
-    int? port,
-    String? name,
-    String? alias,
-    bool clearAlias = false,
-    String? os,
-    String? serverId,
-    DateTime? discoveredAt,
-  }) {
-    return DiscoveredDevice(
-      ip: ip ?? this.ip,
-      port: port ?? this.port,
-      name: name ?? this.name,
-      alias: clearAlias ? null : (alias ?? this.alias),
-      os: os ?? this.os,
-      serverId: serverId ?? this.serverId,
-      discoveredAt: discoveredAt ?? this.discoveredAt,
-    );
-  }
 }
 
+/// 自定义短语
 class QuickPhrase {
   final String id;
   final String label;
@@ -87,8 +65,10 @@ class QuickPhrase {
       );
 }
 
+/// 消息发送状态
 enum MessageStatus { sending, sent, acked, error }
 
+/// 聊天消息模型
 class MessageModel {
   final String id;
   final String text;
@@ -105,18 +85,13 @@ class MessageModel {
   });
 }
 
-/// LocalType 移动端核心状态管理
+/// LocalType 核心状态管理
 class LocalTypeProvider extends ChangeNotifier with WidgetsBindingObserver {
-  static const int defaultPort = 8765;
-  static const int _heartbeatIntervalSec = 25;
-  static const int _heartbeatTimeoutSec = 60;
-  static const int _maxReconnectAttempts = 5;
-
   WebSocketChannel? _channel;
-  int _connectionGeneration = 0;
   ConnectionStatus _status = ConnectionStatus.disconnected;
   AuthStatus _authStatus = AuthStatus.unauthenticated;
   final List<String> _logs = [];
+  final TextEditingController ipController = TextEditingController();
   final TextEditingController textController = TextEditingController();
   HttpClient? _client;
 
@@ -124,31 +99,35 @@ class LocalTypeProvider extends ChangeNotifier with WidgetsBindingObserver {
   bool _useDynamicColor = false;
   Color _seedColor = const Color(0xFF4CAF50);
   String? _deviceId;
-  String? _deviceName;
-  String? _remoteServerName;
-  String? _remoteServerId;
-  String? _remoteServerOs;
-  Map<String, String> _tokens = {};
+  String? _deviceName; // 本地设备名称
+  String? _remoteServerName; // 已连接的服务端名称
+  String? _remoteServerId; // 已连接的服务端 ID
+  String? _remoteServerOs; // 已连接的服务端 OS
+  Map<String, String> _tokens = {}; // serverId (或 ip) -> token
 
   Timer? _heartbeatTimer;
-  Timer? _foregroundProbeTimer;
-  DateTime? _lastPongAt;
   Timer? _reconnectTimer;
   int _reconnectAttempts = 0;
   String? _lastConnectedIp;
-  int _lastConnectedPort = defaultPort;
   String _injectionMethod = 'unicode';
 
+  // --- V1.1 设备发现 ---
   final List<DiscoveredDevice> _discoveredDevices = [];
   bool _isScanning = false;
   Timer? _scanTimer;
-  RawDatagramSocket? _discoverySocket;
 
+  // --- V1.1 已配对设备 ---
   List<DiscoveredDevice> _pairedDevices = [];
   bool _isInitialized = false;
 
+  // --- V1.1 历史记录 ---
+  List<String> _sendHistory = [];
+  static const int _maxHistory = 10;
+
+  // --- V1.1 快捷短语 ---
   List<QuickPhrase> _quickPhrases = [];
 
+  // --- V1.1 字数统计 ---
   int _totalChars = 0;
   int _todayChars = 0;
   String _todayDateKey = '';
@@ -156,38 +135,53 @@ class LocalTypeProvider extends ChangeNotifier with WidgetsBindingObserver {
   String _bubbleColorType = 'default';
   bool _useSystemFont = false;
 
+  // --- V1.2 聊天流 ---
   final List<MessageModel> _messages = [];
-  int _msgSeq = 0;
 
+  // --- 更新检查 ---
   String? _currentVersion;
   UpdateInfo? _updateInfo;
-  String? _updateError;
   bool _isCheckingUpdate = false;
 
-  Function(String)? onPairingRequired;
-  Function(String)? onPairingError;
+  // --- 语音输入 ---
+  final VoiceService voiceService = VoiceService();
+  bool _voiceReady = false;
+  bool _voiceRecording = false;
 
+  // --- 文件传输 ---
+  final FileTransferService fileService = FileTransferService();
+
+  // --- 电脑音频播放（M3）---
+  final AudioShareService audioService = AudioShareService();
+
+  // --- 摄像头推流（M4）---
+  final CameraService cameraService = CameraService();
+
+  // --- 远程控制：查看电脑屏幕 + 触控（M5）---
+  final RemoteScreenService remoteScreenService = RemoteScreenService();
+
+  // --- 手机投屏到电脑（M5）---
+  final ScreenCastService screenCastService = ScreenCastService();
+
+  /// 配对对话框回调
+  Function(String)? onPairingRequired;
+
+  // Getter 方法
   ConnectionStatus get status => _status;
   AuthStatus get authStatus => _authStatus;
   List<String> get logs => _logs;
   bool get isDarkMode => _isDarkMode;
   String get injectionMethod => _injectionMethod;
   String? get connectedIp => _lastConnectedIp;
-  int get connectedPort => _lastConnectedPort;
-  String? get connectedAddress => _lastConnectedIp == null
-      ? null
-      : (_lastConnectedPort == defaultPort
-          ? _lastConnectedIp
-          : '$_lastConnectedIp:$_lastConnectedPort');
   String? get deviceName => _deviceName;
   String? get remoteServerName => _remoteServerName;
-  String? get remoteServerId => _remoteServerId;
   List<DiscoveredDevice> get discoveredDevices => _discoveredDevices;
   List<DiscoveredDevice> get pairedDevices => _pairedDevices;
   bool get isScanning => _isScanning;
+  List<String> get sendHistory => _sendHistory;
   List<QuickPhrase> get quickPhrases => _quickPhrases;
   int get totalChars => _totalChars;
-  int get todayChars => _getTodayKey() == _todayDateKey ? _todayChars : 0;
+  int get todayChars => _todayChars;
   int get reconnectAttempts => _reconnectAttempts;
   Color get seedColor => _seedColor;
   bool get useSystemFont => _useSystemFont;
@@ -197,163 +191,12 @@ class LocalTypeProvider extends ChangeNotifier with WidgetsBindingObserver {
   List<MessageModel> get messages => List.unmodifiable(_messages);
   String get currentVersion => _currentVersion ?? '...';
   UpdateInfo? get updateInfo => _updateInfo;
-  String? get updateError => _updateError;
   bool get isCheckingUpdate => _isCheckingUpdate;
+  bool get voiceReady => _voiceReady;
+  bool get voiceRecording => _voiceRecording;
+  List<FileTransferTask> get fileTasks => fileService.tasks;
 
-  static bool isQuickCodeInput(String raw) {
-    final trimmed = raw.trim();
-    if (trimmed.isEmpty) return false;
-    final host = trimmed.contains(':') ? trimmed.split(':').first.trim() : trimmed;
-    return host.startsWith('#') || RegExp(r'^\d{1,3}$').hasMatch(host);
-  }
-
-  static ({String ip, int port})? parseAddressOrCode(
-    String raw, {
-    String? subnetPrefix,
-    int fallbackPort = defaultPort,
-  }) {
-    final trimmed = raw.trim();
-    if (trimmed.isEmpty) return null;
-
-    String host = trimmed;
-    int port = fallbackPort;
-
-    if (trimmed.contains(':')) {
-      final parts = trimmed.split(':');
-      if (parts.length != 2) return null;
-      host = parts[0].trim();
-      final parsedPort = int.tryParse(parts[1].trim());
-      if (parsedPort == null || parsedPort < 1024 || parsedPort > 65535) {
-        return null;
-      }
-      port = parsedPort;
-    }
-
-    if (host.isEmpty || host.contains(RegExp(r'\s'))) return null;
-    if (port < 1024 || port > 65535) return null;
-
-    final isExplicitCode = host.startsWith('#');
-    final codeBody = isExplicitCode ? host.substring(1).trim() : host;
-    if (isExplicitCode || RegExp(r'^\d{1,3}$').hasMatch(codeBody)) {
-      final octet = int.tryParse(codeBody);
-      if (octet == null || octet < 0 || octet > 255) return null;
-      final prefix = subnetPrefix?.trim() ?? '';
-      if (prefix.isEmpty) return null;
-      final normalized = prefix.endsWith('.') ? prefix : '$prefix.';
-      return (ip: '$normalized$octet', port: port);
-    }
-
-    return (ip: host, port: port);
-  }
-
-  Future<String?> detectLocalSubnet() async {
-    try {
-      final interfaces = await NetworkInterface.list(
-        includeLinkLocal: false,
-        type: InternetAddressType.IPv4,
-      );
-      const skipPrefixes = [
-        'tun',
-        'utun',
-        'ppp',
-        'rmnet',
-        'ccmni',
-        'dummy',
-        'lo',
-        'docker',
-        'br-',
-      ];
-      String? fallback;
-      for (final iface in interfaces) {
-        final name = iface.name.toLowerCase();
-        if (skipPrefixes.any((p) => name.startsWith(p))) continue;
-        for (final addr in iface.addresses) {
-          final parts = addr.address.split('.');
-          if (parts.length != 4) continue;
-          final prefix = '${parts[0]}.${parts[1]}.${parts[2]}.';
-          if (name.startsWith('wlan') ||
-              name.startsWith('en') ||
-              name.startsWith('wifi')) {
-            return prefix;
-          }
-          fallback ??= prefix;
-        }
-      }
-      return fallback;
-    } catch (_) {
-      return null;
-    }
-  }
-
-  static ({String ip, int port})? parseHostAndPort(String raw,
-      {int fallbackPort = defaultPort}) {
-    final trimmed = raw.trim();
-    if (trimmed.isEmpty) return null;
-
-    String host = trimmed;
-    int port = fallbackPort;
-
-    if (trimmed.contains(':')) {
-      final parts = trimmed.split(':');
-      if (parts.length != 2) return null;
-      host = parts[0].trim();
-      final parsedPort = int.tryParse(parts[1].trim());
-      if (parsedPort == null || parsedPort < 1024 || parsedPort > 65535) {
-        return null;
-      }
-      port = parsedPort;
-    }
-
-    if (host.isEmpty || host.contains(RegExp(r'\s'))) return null;
-    if (port < 1024 || port > 65535) return null;
-    return (ip: host, port: port);
-  }
-
-  static DiscoveredDevice? parseDiscoveryResponse(String message) {
-    final trimmed = message.trim();
-    if (!trimmed.startsWith('localtype_server:')) return null;
-    final content = trimmed.substring('localtype_server:'.length);
-    final parts = content.split('|');
-    if (parts.isEmpty || parts[0].trim().isEmpty) return null;
-
-    final ip = parts[0].trim();
-    final serverName = parts.length > 1 && parts[1].trim().isNotEmpty
-        ? parts[1].trim()
-        : 'LocalType Server';
-    final osName =
-        parts.length > 2 && parts[2].trim().isNotEmpty ? parts[2].trim() : 'desktop';
-    final serverId =
-        parts.length > 3 && parts[3].trim().isNotEmpty ? parts[3].trim() : null;
-    int port = defaultPort;
-    if (parts.length > 4) {
-      final parsed = int.tryParse(parts[4].trim());
-      if (parsed != null && parsed >= 1024 && parsed <= 65535) {
-        port = parsed;
-      }
-    }
-
-    return DiscoveredDevice(
-      ip: ip,
-      port: port,
-      name: serverName,
-      os: osName,
-      serverId: serverId,
-      discoveredAt: DateTime.now(),
-    );
-  }
-
-  static String _generateUuidV4() {
-    final rng = Random.secure();
-    final bytes = List<int>.generate(16, (_) => rng.nextInt(256));
-    bytes[6] = (bytes[6] & 0x0f) | 0x40;
-    bytes[8] = (bytes[8] & 0x3f) | 0x80;
-    String hex(int start, int end) => bytes
-        .sublist(start, end)
-        .map((b) => b.toRadixString(16).padLeft(2, '0'))
-        .join();
-    return '${hex(0, 4)}-${hex(4, 6)}-${hex(6, 8)}-${hex(8, 10)}-${hex(10, 16)}';
-  }
-
+  /// 批量删除消息
   void deleteMessages(List<String> ids) {
     _messages.removeWhere((m) => ids.contains(m.id));
     notifyListeners();
@@ -361,7 +204,169 @@ class LocalTypeProvider extends ChangeNotifier with WidgetsBindingObserver {
 
   LocalTypeProvider() {
     WidgetsBinding.instance.addObserver(this);
+    _setupVoiceService();
+    _setupFileService();
+    _setupCameraService();
+    _setupRemoteScreen();
+    _setupScreenCast();
     _init();
+  }
+
+  /// 绑定远程屏幕：JSON 上行（触控/电源/音量），帧下行由 _handleMessage 分发
+  void _setupRemoteScreen() {
+    remoteScreenService.onJson = (message) {
+      try {
+        _channel?.sink.add(jsonEncode(message));
+      } catch (_) {}
+    };
+    DateTime lastNotify = DateTime.fromMillisecondsSinceEpoch(0);
+    remoteScreenService.onChanged = () {
+      final now = DateTime.now();
+      // 屏幕帧 10fps，限制 UI 刷新到约 12fps 以内
+      if (now.difference(lastNotify).inMilliseconds < 80) return;
+      lastNotify = now;
+      notifyListeners();
+    };
+  }
+
+  /// 绑定手机投屏：JPEG 帧经 LTF2/video(stream_id=2) 发往电脑
+  void _setupScreenCast() {
+    screenCastService.onBinary = (frame) {
+      if (_channel == null ||
+          _status != ConnectionStatus.connected ||
+          _authStatus != AuthStatus.authenticated) {
+        return;
+      }
+      try {
+        _channel!.sink.add(frame);
+      } catch (_) {}
+    };
+    screenCastService.onChanged = () {
+      notifyListeners();
+    };
+  }
+
+  /// 绑定摄像头推流：JPEG 帧经 LTF2/video 通道发往电脑
+  void _setupCameraService() {
+    cameraService.onBinary = (frame) {
+      if (_channel == null ||
+          _status != ConnectionStatus.connected ||
+          _authStatus != AuthStatus.authenticated) {
+        return;
+      }
+      try {
+        _channel!.sink.add(frame);
+      } catch (_) {}
+    };
+    cameraService.onChanged = () {
+      notifyListeners();
+    };
+  }
+
+  /// 绑定文件传输：JSON 与二进制帧都走当前 WebSocket
+  void _setupFileService() {
+    fileService.onJson = (message) {
+      try {
+        _channel?.sink.add(jsonEncode(message));
+      } catch (_) {}
+    };
+    fileService.onBinary = (frame) {
+      try {
+        _channel?.sink.add(frame);
+      } catch (_) {}
+    };
+    fileService.onChanged = () {
+      notifyListeners();
+    };
+  }
+
+  /// 选择文件发送到电脑
+  Future<void> pickAndSendFile() async {
+    if (_channel == null || _authStatus != AuthStatus.authenticated) {
+      addLog('请先连接并认证电脑后再发送文件');
+      return;
+    }
+    try {
+      final task = await fileService.pickAndSend();
+      if (task != null) {
+        addLog('开始发送: ${task.name}（${task.total} 字节）');
+      }
+    } catch (e) {
+      addLog('发送文件失败: $e');
+    }
+  }
+
+  /// 绑定语音采集回调：音频帧与状态事件通过 WebSocket 发往电脑
+  void _setupVoiceService() {
+    voiceService.onFrame = (frame) {
+      try {
+        _channel?.sink.add(frame);
+      } catch (_) {}
+    };
+    voiceService.onEvent = (message) {
+      try {
+        _channel?.sink.add(jsonEncode(message));
+      } catch (_) {}
+      if (message['type'] == 'micstarted') {
+        _voiceRecording = true;
+        addLog('电脑请求录音，手机麦克风已开启');
+      } else if (message['type'] == 'micstopped') {
+        _voiceRecording = false;
+        addLog('录音结束，等待电脑识别');
+      } else if (message['type'] == 'micerror') {
+        _voiceRecording = false;
+        addLog('录音失败: ${message['message']}');
+        unawaited(voiceService.setMicActive(false));
+      }
+      notifyListeners();
+    };
+  }
+
+  /// 开启/关闭语音待命（前台服务 + 后台麦克风）
+  Future<void> setVoiceReady(bool value) async {
+    if (value) {
+      final granted = await voiceService.ensurePermission();
+      if (!granted) {
+        addLog('未授予麦克风权限，语音待命未开启');
+        _voiceReady = false;
+        notifyListeners();
+        return;
+      }
+    }
+
+    _voiceReady = value;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool('voice_ready', value);
+
+    if (value) {
+      await voiceService.startForegroundService();
+      addLog('语音待命已开启，电脑热键可调用本机麦克风');
+    } else {
+      await voiceService.stop(silent: true);
+      await voiceService.stopForegroundService();
+      _voiceRecording = false;
+      addLog('语音待命已关闭');
+    }
+    notifyListeners();
+  }
+
+  /// 保证 App 在后台也能被电脑调用：已授权麦克风就自动常驻前台服务
+  ///
+  /// 只要进程没被杀（通知栏有「语音待命」），电脑热键就能随时调用麦克风，
+  /// 不需要把 App 停留在界面上。
+  Future<void> _ensureBackgroundReady() async {
+    if (_voiceReady) {
+      await voiceService.startForegroundService();
+      return;
+    }
+    final granted = await voiceService.hasPermissionSilent();
+    if (!granted) return;
+    _voiceReady = true;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool('voice_ready', true);
+    await voiceService.startForegroundService();
+    addLog('已自动开启后台待命（通知栏常驻），电脑随时可调用麦克风');
+    notifyListeners();
   }
 
   @override
@@ -369,9 +374,14 @@ class LocalTypeProvider extends ChangeNotifier with WidgetsBindingObserver {
     WidgetsBinding.instance.removeObserver(this);
     _stopHeartbeat();
     _stopReconnect();
-    stopDeviceDiscovery();
+    _scanTimer?.cancel();
     _channel?.sink.close();
+    ipController.dispose();
     textController.dispose();
+    voiceService.dispose();
+    unawaited(cameraService.dispose());
+    unawaited(screenCastService.dispose());
+    unawaited(audioService.stop());
     _client?.close();
     super.dispose();
   }
@@ -379,37 +389,18 @@ class LocalTypeProvider extends ChangeNotifier with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
-      if (!_isInitialized) return;
+      if (_voiceReady) {
+        unawaited(voiceService.startForegroundService());
+      }
+      if (!_isInitialized) return; // Wait for initial load
       addLog('应用回到前台，检查连接状态...');
-      if (_lastConnectedIp == null) return;
-
-      if (_status == ConnectionStatus.disconnected ||
-          _status == ConnectionStatus.error) {
+      if (_lastConnectedIp != null &&
+          _status == ConnectionStatus.disconnected) {
         addLog('检测到断开，正在重连...');
         _reconnectAttempts = 0;
-        connect(_lastConnectedIp!, port: _lastConnectedPort);
-      } else if (_status == ConnectionStatus.connected && _channel != null) {
-        _probeActiveConnection();
+        connect(_lastConnectedIp!);
       }
     }
-  }
-
-  void _probeActiveConnection() {
-    final probeSentAt = DateTime.now();
-    try {
-      _channel?.sink.add(jsonEncode({'type': 'ping'}));
-    } catch (_) {
-      _handleConnectionLost('连接已失效，正在重连...');
-      return;
-    }
-
-    _foregroundProbeTimer?.cancel();
-    _foregroundProbeTimer = Timer(const Duration(seconds: 5), () {
-      if (_status != ConnectionStatus.connected) return;
-      if (_lastPongAt == null || _lastPongAt!.isBefore(probeSentAt)) {
-        _handleConnectionLost('后台恢复探测超时，正在重连...');
-      }
-    });
   }
 
   Future<void> _init() async {
@@ -418,6 +409,7 @@ class LocalTypeProvider extends ChangeNotifier with WidgetsBindingObserver {
     _deviceName = prefs.getString('device_name');
     _isDarkMode = prefs.getBool('is_dark_mode') ?? false;
 
+    // 加载多设备 Token
     final tokensJson = prefs.getString('auth_tokens');
     if (tokensJson != null) {
       try {
@@ -429,64 +421,69 @@ class LocalTypeProvider extends ChangeNotifier with WidgetsBindingObserver {
     }
     _useDynamicColor = prefs.getBool('use_dynamic_color') ?? false;
     _injectionMethod = prefs.getString('injection_method') ?? 'unicode';
+    _voiceReady = prefs.getBool('voice_ready') ?? false;
     final savedColor = prefs.getInt('seed_color');
     if (savedColor != null) {
       _seedColor = Color(savedColor);
     }
 
-    if (_deviceId == null || _deviceId!.isEmpty) {
-      _deviceId = _generateUuidV4();
-      await prefs.setString('device_id', _deviceId!);
-    }
-
-    if (_deviceName == null || _deviceName!.isEmpty) {
-      try {
-        final deviceInfo = DeviceInfoPlugin();
-        if (Platform.isAndroid) {
-          final androidInfo = await deviceInfo.androidInfo;
-          _deviceName = '${androidInfo.brand} ${androidInfo.model}'.trim();
-        } else if (Platform.isIOS) {
-          final iosInfo = await deviceInfo.iosInfo;
-          _deviceName = iosInfo.name.trim();
-        }
-      } catch (_) {}
-      if (_deviceName == null || _deviceName!.isEmpty) {
-        _deviceName = 'LocalType Mobile';
+    if (_deviceId == null) {
+      DeviceInfoPlugin deviceInfo = DeviceInfoPlugin();
+      if (Platform.isAndroid) {
+        AndroidDeviceInfo androidInfo = await deviceInfo.androidInfo;
+        _deviceId = androidInfo.id;
+        _deviceName = '${androidInfo.brand} ${androidInfo.model}';
+      } else if (Platform.isIOS) {
+        IosDeviceInfo iosInfo = await deviceInfo.iosInfo;
+        _deviceId = iosInfo.identifierForVendor;
+        _deviceName = iosInfo.name;
+      } else {
+        _deviceId = 'generic_device_${Random().nextInt(10000)}';
+        _deviceName = 'Generic Device';
       }
+      await prefs.setString('device_id', _deviceId!);
       await prefs.setString('device_name', _deviceName!);
     }
 
+    // Load History
+    final historyJson = prefs.getStringList('send_history');
+    if (historyJson != null) _sendHistory = historyJson;
+
+    // Load Phrases
     final phrasesJson = prefs.getString('quick_phrases');
     if (phrasesJson != null) {
-      try {
-        final List<dynamic> decoded = jsonDecode(phrasesJson);
-        _quickPhrases = decoded.map((e) => QuickPhrase.fromJson(e)).toList();
-      } catch (e) {
-        addLog('加载快捷短语失败: $e');
-      }
+      final List<dynamic> decoded = jsonDecode(phrasesJson);
+      _quickPhrases = decoded.map((e) => QuickPhrase.fromJson(e)).toList();
     }
 
+    // Load Stats
     _totalChars = prefs.getInt('total_chars') ?? 0;
     _todayDateKey = _getTodayKey();
     _todayChars = prefs.getInt('today_chars_$_todayDateKey') ?? 0;
 
+    // Load Page Transition Preference
     _pageTransitionType =
         prefs.getString('page_transition_type') ?? 'sharedAxisX';
     _bubbleColorType = prefs.getString('bubble_color_type') ?? 'default';
     _useSystemFont = prefs.getBool('use_system_font') ?? false;
 
+    // Load Paired Devices
     await _loadPairedDevices();
 
+    // Load current version
     final packageInfo = await PackageInfo.fromPlatform();
     _currentVersion = packageInfo.version;
 
     _isInitialized = true;
     notifyListeners();
 
-    checkForUpdate(silent: true);
+    // 已授权麦克风时自动升级为后台常驻，避免「手机不打开 App 就不能用」
+    unawaited(_ensureBackgroundReady());
+
+    // 不自动检查更新：开源自用版本，更新接口只在设置里手动触发
   }
 
-  // ==================== 已配对设备 ====================
+  // ==================== 已配对设备逻辑 ====================
 
   Future<void> _loadPairedDevices() async {
     final prefs = await SharedPreferences.getInstance();
@@ -494,22 +491,14 @@ class LocalTypeProvider extends ChangeNotifier with WidgetsBindingObserver {
     if (jsonList != null) {
       try {
         _pairedDevices = jsonList.map((str) {
-          final data = jsonDecode(str) as Map<String, dynamic>;
-          final rawPort = data['port'];
-          final parsedPort =
-              rawPort is int && rawPort >= 1024 && rawPort <= 65535
-                  ? rawPort
-                  : defaultPort;
+          final data = jsonDecode(str);
           return DiscoveredDevice(
-            ip: data['ip'] as String,
-            port: parsedPort,
-            name: (data['name'] as String?) ?? 'Unknown',
-            alias: data['alias'] as String?,
-            os: data['os'] as String?,
-            serverId: data['serverId'] as String?,
+            ip: data['ip'],
+            name: data['name'] ?? 'Unknown',
+            os: data['os'],
+            serverId: data['serverId'],
             discoveredAt:
-                DateTime.tryParse((data['discoveredAt'] as String?) ?? '') ??
-                    DateTime.now(),
+                DateTime.tryParse(data['discoveredAt'] ?? '') ?? DateTime.now(),
           );
         }).toList();
       } catch (e) {
@@ -518,44 +507,44 @@ class LocalTypeProvider extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
-  int _findPairedIndex(String ip, {String? serverId}) {
-    if (serverId != null && serverId.isNotEmpty) {
-      final byId = _pairedDevices.indexWhere((d) => d.serverId == serverId);
-      if (byId != -1) return byId;
+  Future<void> toggleFavorite(
+      String ip, String name, String? os, String? serverId) async {
+    // 优先使用 serverId 识别设备，避免 IP 变化导致重复条目
+    final isSaved = serverId != null
+        ? _pairedDevices.any((d) => d.serverId == serverId)
+        : _pairedDevices.any((d) => d.ip == ip);
+    if (isSaved) {
+      await removePairedDevice(ip, serverId: serverId);
+      addLog('已从收藏库移除: $name');
+    } else {
+      await _savePairedDevice(ip, name, os, serverId);
+      addLog('已加入收藏库: $name');
     }
-    return _pairedDevices.indexWhere((d) => d.ip == ip);
   }
 
   Future<void> _savePairedDevice(
-    String ip,
-    String name,
-    String? os,
-    String? serverId, {
-    int port = defaultPort,
-  }) async {
-    final index = _findPairedIndex(ip, serverId: serverId);
+      String ip, String name, String? os, String? serverId) async {
+    // 优先使用 serverId 匹配已有设备，IP 变化时自动更新而非新增
+    final index = serverId != null
+        ? _pairedDevices.indexWhere((d) => d.serverId == serverId)
+        : _pairedDevices.indexWhere((d) => d.ip == ip);
     if (index != -1) {
       final existing = _pairedDevices[index];
-      _pairedDevices[index] = existing.copyWith(
-        ip: ip,
-        port: port,
-        name: name,
-        os: os ?? existing.os,
-        serverId: serverId ?? existing.serverId,
-        discoveredAt: DateTime.now(),
-      );
+      _pairedDevices[index] = DiscoveredDevice(
+          ip: ip,
+          name: name,
+          os: os ?? existing.os,
+          serverId: serverId ?? existing.serverId,
+          discoveredAt: DateTime.now());
     } else {
       _pairedDevices.insert(
-        0,
-        DiscoveredDevice(
-          ip: ip,
-          port: port,
-          name: name,
-          os: os,
-          serverId: serverId,
-          discoveredAt: DateTime.now(),
-        ),
-      );
+          0,
+          DiscoveredDevice(
+              ip: ip,
+              name: name,
+              os: os,
+              serverId: serverId,
+              discoveredAt: DateTime.now()));
     }
 
     await _persistPairedDevices();
@@ -566,9 +555,7 @@ class LocalTypeProvider extends ChangeNotifier with WidgetsBindingObserver {
     final jsonList = _pairedDevices
         .map((d) => jsonEncode({
               'ip': d.ip,
-              'port': d.port,
               'name': d.name,
-              'alias': d.alias,
               'os': d.os,
               'serverId': d.serverId,
               'discoveredAt': d.discoveredAt.toIso8601String(),
@@ -580,94 +567,55 @@ class LocalTypeProvider extends ChangeNotifier with WidgetsBindingObserver {
 
   Future<void> unpairDevice(String ip, {String? serverId}) async {
     try {
-      final idx = _findPairedIndex(ip, serverId: serverId);
-      final targetPort = idx != -1 ? _pairedDevices[idx].port : defaultPort;
-      final savedToken =
-          (serverId != null ? _tokens[serverId] : null) ?? _tokens[ip];
-
       _pairedDevices.removeWhere(
           (d) => d.ip == ip || (serverId != null && d.serverId == serverId));
-      if (serverId != null) _tokens.remove(serverId);
-      _tokens.remove(ip);
-      notifyListeners();
+      final key = serverId ?? ip;
+      _tokens.remove(key);
+      notifyListeners(); // 立即通知 UI 移除卡片，防止 index 越界或引用已删除数据
 
       await _persistPairedDevices();
       await _saveTokens();
 
-      final isCurrent = _lastConnectedIp == ip ||
-          (serverId != null && _remoteServerId == serverId);
-      if (isCurrent) {
+      if (_lastConnectedIp == ip) {
         if (_channel != null) {
           try {
             _channel!.sink.add(jsonEncode({'type': 'unpair'}));
-            await Future.delayed(const Duration(milliseconds: 120));
           } catch (_) {}
         }
         disconnect();
-      } else if (savedToken != null && _deviceId != null) {
-        unawaited(_sendRemoteUnpair(ip, targetPort, savedToken));
       }
     } catch (e) {
       addLog('解除配对失败: $e');
     }
   }
 
-  Future<void> _sendRemoteUnpair(String ip, int port, String token) async {
-    final client = HttpClient()
-      ..badCertificateCallback =
-          ((X509Certificate cert, String host, int port) => true)
-      ..connectionTimeout = const Duration(seconds: 2);
-    WebSocket? ws;
-    try {
-      ws = await WebSocket.connect('wss://$ip:$port', customClient: client)
-          .timeout(const Duration(seconds: 2));
-      ws.add(jsonEncode({
-        'type': 'auth',
-        'device_id': _deviceId,
-        'token': token,
-        'os': Platform.operatingSystem,
-      }));
-      await for (final raw in ws.timeout(const Duration(seconds: 2))) {
-        final decoded = jsonDecode(raw as String) as Map<String, dynamic>;
-        final type = decoded['type'];
-        if (type == 'authsuccess') {
-          ws.add(jsonEncode({'type': 'unpair'}));
-          await Future.delayed(const Duration(milliseconds: 120));
-          break;
-        } else if (type == 'authfailed' || type == 'unpaired') {
-          break;
-        }
-      }
-    } catch (_) {
-    } finally {
-      try {
-        await ws?.close();
-      } catch (_) {}
-      client.close(force: true);
-    }
-  }
-
-  Future<void> renamePairedDevice(
-    String ip,
-    String newAlias, {
-    String? serverId,
-  }) async {
-    final index = _findPairedIndex(ip, serverId: serverId);
+  Future<void> renamePairedDevice(String ip, String newName, {String? serverId}) async {
+    // 优先使用 serverId 匹配设备
+    final index = serverId != null
+        ? _pairedDevices.indexWhere((d) => d.serverId == serverId)
+        : _pairedDevices.indexWhere((d) => d.ip == ip);
     if (index != -1) {
       final d = _pairedDevices[index];
-      final trimmed = newAlias.trim();
-      _pairedDevices[index] = d.copyWith(
-        alias: trimmed.isEmpty ? null : trimmed,
-        clearAlias: trimmed.isEmpty,
-      );
+      _pairedDevices[index] = DiscoveredDevice(
+          ip: d.ip,
+          name: newName,
+          os: d.os,
+          serverId: d.serverId,
+          discoveredAt: d.discoveredAt);
       await _persistPairedDevices();
-      final isCurrent = _lastConnectedIp == ip ||
-          (serverId != null && _remoteServerId == serverId);
-      if (isCurrent) {
-        _remoteServerName = _pairedDevices[index].displayName;
+      if (_lastConnectedIp == ip) {
+        _remoteServerName = newName;
       }
       notifyListeners();
     }
+  }
+
+  Future<void> removePairedDevice(String ip, {String? serverId}) async {
+    // 配对状态（Token）独立于收藏列表
+    // 优先使用 serverId 匹配，兼容旧版无 ID 场景
+    _pairedDevices.removeWhere((d) =>
+        serverId != null ? d.serverId == serverId : d.ip == ip);
+    await _persistPairedDevices();
   }
 
   String _getTodayKey() {
@@ -676,15 +624,13 @@ class LocalTypeProvider extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   void setDeviceName(String name) async {
-    final trimmed = name.trim();
-    if (trimmed.isEmpty) return;
-    _deviceName = trimmed;
+    _deviceName = name;
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString('device_name', trimmed);
+    await prefs.setString('device_name', name);
     notifyListeners();
   }
 
-  // ==================== 日志 ====================
+  // ==================== 日志逻辑 ====================
 
   void addLog(String log) {
     final now = DateTime.now();
@@ -695,7 +641,7 @@ class LocalTypeProvider extends ChangeNotifier with WidgetsBindingObserver {
     notifyListeners();
   }
 
-  // ==================== 偏好设置 ====================
+  // ==================== 开关逻辑 ====================
 
   void toggleTheme(bool value) async {
     _isDarkMode = value;
@@ -755,31 +701,40 @@ class LocalTypeProvider extends ChangeNotifier with WidgetsBindingObserver {
     notifyListeners();
     addLog('开始扫描局域网设备...');
 
-    await _performScan();
+    _performScan();
 
-    _scanTimer?.cancel();
-    _scanTimer = Timer(const Duration(seconds: 3), stopDeviceDiscovery);
+    int scanCount = 0;
+    _scanTimer = Timer.periodic(const Duration(seconds: 3), (timer) {
+      scanCount++;
+      if (scanCount >= 1) {
+        // 3秒后停止扫描
+        stopDeviceDiscovery();
+        return;
+      }
+      _performScan();
+    });
   }
 
   Future<void> _performScan() async {
     try {
-      _discoverySocket?.close();
       final data = utf8.encode('localtype_discovery');
       final socket = await RawDatagramSocket.bind(InternetAddress.anyIPv4, 0);
-      _discoverySocket = socket;
       socket.broadcastEnabled = true;
 
+      // 1. 发送到全局广播
       socket.send(data, InternetAddress('255.255.255.255'), 45678);
 
+      // 2. 遍历所有网卡发送子网广播 (解决代理拦截)
       try {
         final interfaces = await NetworkInterface.list(
           includeLinkLocal: false,
           type: InternetAddressType.IPv4,
         );
-        for (final iface in interfaces) {
-          for (final addr in iface.addresses) {
+        for (var iface in interfaces) {
+          for (var addr in iface.addresses) {
             final parts = addr.address.split('.');
             if (parts.length == 4) {
+              // 尝试发送到子网广播
               final broadcast = '${parts[0]}.${parts[1]}.${parts[2]}.255';
               socket.send(data, InternetAddress(broadcast), 45678);
             }
@@ -790,56 +745,61 @@ class LocalTypeProvider extends ChangeNotifier with WidgetsBindingObserver {
       }
 
       socket.listen((RawSocketEvent e) async {
-        try {
-          final d = socket.receive();
-          if (d == null) return;
+        Datagram? d = socket.receive();
+        if (d == null) return;
 
-          final message = utf8.decode(d.data, allowMalformed: true);
-          final device = parseDiscoveryResponse(message);
-          if (device == null) return;
+        String message = utf8.decode(d.data).trim();
+        if (message.startsWith('localtype_server:')) {
+          final content = message.substring('localtype_server:'.length);
+          final parts = content.split('|');
+          if (parts.isNotEmpty) {
+            final ip = parts[0];
+            final serverName = parts.length > 1 ? parts[1] : 'LocalType Server';
+            final osName = parts.length > 2 ? parts[2] : 'desktop';
+            final serverId = parts.length > 3 ? parts[3] : null;
 
-          final existingIdx = _discoveredDevices.indexWhere((dev) =>
-              (device.serverId != null && dev.serverId == device.serverId) ||
-              (dev.ip == device.ip && dev.port == device.port));
-          if (existingIdx == -1) {
-            _discoveredDevices.add(device);
-            addLog(
-                '发现设备: ${device.name} (${device.addressLabel}) [${device.os}]');
-          } else {
-            _discoveredDevices[existingIdx] = device;
-          }
-          notifyListeners();
-
-          final pairedIndex =
-              _findPairedIndex(device.ip, serverId: device.serverId);
-          if (pairedIndex != -1) {
-            final p = _pairedDevices[pairedIndex];
-            if (p.ip != device.ip ||
-                p.port != device.port ||
-                p.name != device.name ||
-                p.os != device.os ||
-                p.serverId != device.serverId) {
-              await _savePairedDevice(
-                device.ip,
-                device.name,
-                device.os,
-                device.serverId,
-                port: device.port,
+            // 使用 serverId 去重，避免同一设备因 IP 变化出现多个条目
+            final existingIdx = _discoveredDevices.indexWhere((dev) =>
+                dev.ip == ip || (serverId != null && dev.serverId == serverId));
+            if (existingIdx == -1) {
+              _discoveredDevices.add(DiscoveredDevice(
+                ip: ip,
+                name: serverName,
+                os: osName,
+                serverId: serverId,
+                discoveredAt: DateTime.now(),
+              ));
+              addLog(
+                  '发现设备: $serverName ($ip) [$osName] ID: ${serverId ?? "NONE"}');
+            } else {
+              // 更新已存在设备的最新 IP 和信息
+              _discoveredDevices[existingIdx] = DiscoveredDevice(
+                ip: ip,
+                name: serverName,
+                os: osName,
+                serverId: serverId,
+                discoveredAt: DateTime.now(),
               );
-              final isTarget = (_remoteServerId != null &&
-                      _remoteServerId == device.serverId) ||
-                  _lastConnectedIp == p.ip;
-              if (isTarget &&
-                  (_status == ConnectionStatus.error ||
-                      _status == ConnectionStatus.connecting)) {
-                _lastConnectedIp = device.ip;
-                _lastConnectedPort = device.port;
+            }
+            notifyListeners();
+
+            // 同步到已配对列表：优先使用 serverId 匹配
+            final pairedIndex = serverId != null
+                ? _pairedDevices.indexWhere((d) => d.serverId == serverId)
+                : _pairedDevices.indexWhere((d) => d.ip == ip);
+            if (pairedIndex != -1) {
+              final p = _pairedDevices[pairedIndex];
+              if (p.ip != ip || p.name != serverName ||
+                  p.os != osName || p.serverId != serverId) {
+                await _savePairedDevice(ip, serverName, osName, serverId);
               }
             }
           }
-        } catch (err) {
-          debugPrint('解析广播响应失败: $err');
         }
+      });
+
+      Future.delayed(const Duration(seconds: 2), () {
+        socket.close();
       });
     } catch (e) {
       addLog('扫描错误: $e');
@@ -849,49 +809,33 @@ class LocalTypeProvider extends ChangeNotifier with WidgetsBindingObserver {
   void stopDeviceDiscovery() {
     _scanTimer?.cancel();
     _scanTimer = null;
-    _discoverySocket?.close();
-    _discoverySocket = null;
-    if (_isScanning) {
-      _isScanning = false;
-      notifyListeners();
-    }
+    _isScanning = false;
+    notifyListeners();
   }
 
-  // ==================== 连接 ====================
+  Future<void> discoverDevices() async {
+    await startDeviceDiscovery();
+  }
 
-  Future<void> connect(
-    String rawIp, {
-    int port = defaultPort,
-    bool isRetry = false,
-  }) async {
-    final parsed = parseHostAndPort(rawIp, fallbackPort: port);
-    if (parsed == null) {
-      addLog('请输入有效的 IP 地址和端口');
+  // ==================== 连接逻辑 ====================
+
+  Future<void> connect(String ip, {bool isRetry = false}) async {
+    if (ip.isEmpty) {
+      addLog('请输入 IP 地址');
       return;
     }
-
-    final ip = parsed.ip;
-    final targetPort = parsed.port;
 
     if (!_isInitialized) {
       addLog('正在加载配置，请稍候...');
       return;
     }
 
-    if (_status == ConnectionStatus.connected &&
-        _lastConnectedIp == ip &&
-        _lastConnectedPort == targetPort) {
+    // 防止重复连接或正在连接中
+    if (_status == ConnectionStatus.connected && _lastConnectedIp == ip) {
       return;
     }
-    if (_status == ConnectionStatus.connecting &&
-        !isRetry &&
-        _lastConnectedIp == ip &&
-        _lastConnectedPort == targetPort) {
+    if (_status == ConnectionStatus.connecting && !isRetry) {
       return;
-    }
-
-    if (_reconnectAttempts == 1 && !_isScanning) {
-      unawaited(startDeviceDiscovery());
     }
 
     _reconnectTimer?.cancel();
@@ -900,58 +844,54 @@ class LocalTypeProvider extends ChangeNotifier with WidgetsBindingObserver {
       _reconnectAttempts = 0;
     }
 
-    final generation = ++_connectionGeneration;
-    _channel?.sink.close();
-    _cleanupConnection();
-
-    _lastConnectedIp = ip;
-    _lastConnectedPort = targetPort;
     _status = ConnectionStatus.connecting;
     _authStatus = AuthStatus.unauthenticated;
     notifyListeners();
-    addLog('正在连接 wss://$ip:$targetPort...');
+    addLog('正在连接 wss://$ip:8765...');
 
     try {
+      // 懒加载并复用 HttpClient，避免频繁创建导致 fd 泄露
       _client ??= HttpClient()
         ..badCertificateCallback =
             ((X509Certificate cert, String host, int port) => true)
         ..connectionTimeout = const Duration(seconds: 10);
 
-      final webSocket = await WebSocket.connect(
-        'wss://$ip:$targetPort',
-        customClient: _client,
-      );
+      // 确保之前的连接已关闭
+      _channel?.sink.close();
 
-      if (generation != _connectionGeneration) {
-        await webSocket.close();
-        return;
-      }
+      final webSocket =
+          await WebSocket.connect('wss://$ip:8765', customClient: _client);
+      _channel = IOWebSocketChannel(webSocket);
 
-      final channel = IOWebSocketChannel(webSocket);
-      _channel = channel;
+      // 协议 v2 能力协商（旧版电脑端会忽略该消息）
+      try {
+        _channel!.sink.add(jsonEncode({
+          'type': 'hello',
+          'protocol': 2,
+          'caps': ['text', 'voice', 'file'],
+          'codecs': {
+            'audio': ['opus', 'pcm16'],
+            'video': ['h264'],
+          },
+        }));
+      } catch (_) {}
+
       _status = ConnectionStatus.connected;
-      _lastPongAt = DateTime.now();
 
       String nameToSave = '桌面端 ($ip)';
       String? serverId;
       String? os;
-
-      final discoveredMatch = _discoveredDevices
-          .where((d) => d.ip == ip && d.port == targetPort);
+      final discoveredMatch = _discoveredDevices.where((d) => d.ip == ip);
       if (discoveredMatch.isNotEmpty) {
         final d = discoveredMatch.first;
         nameToSave = d.name;
         serverId = d.serverId;
         os = d.os;
-        final pairedIdx = _findPairedIndex(ip, serverId: serverId);
-        if (pairedIdx != -1) {
-          nameToSave = _pairedDevices[pairedIdx].displayName;
-        }
       } else {
         final pairedMatch = _pairedDevices.where((d) => d.ip == ip);
         if (pairedMatch.isNotEmpty) {
           final d = pairedMatch.first;
-          nameToSave = d.displayName;
+          nameToSave = d.name;
           serverId = d.serverId;
           os = d.os;
         }
@@ -960,13 +900,19 @@ class LocalTypeProvider extends ChangeNotifier with WidgetsBindingObserver {
       _remoteServerId = serverId;
       _remoteServerOs = os;
 
+      // 如果有 Token 查找对应的
       String? matchedToken;
       if (serverId != null) {
         matchedToken = _tokens[serverId];
       }
+      // 兼容旧版或无 ID 场景，尝试使用 IP 作为临时 key
       matchedToken ??= _tokens[ip];
+      // 兼容从旧版本升级的情况
+      matchedToken ??= _tokens['legacy_key'];
 
       _addSystemMessage('已连接到 $_remoteServerName');
+
+      _lastConnectedIp = ip;
       _reconnectAttempts = 0;
 
       addLog('已连接到 $_remoteServerName');
@@ -980,19 +926,13 @@ class LocalTypeProvider extends ChangeNotifier with WidgetsBindingObserver {
         _requestPairing();
       }
 
-      channel.stream.listen(
+      // 此处不再自动保存
+
+      _channel!.stream.listen(
         (message) {
-          if (generation != _connectionGeneration || _channel != channel) {
-            return;
-          }
-          _lastPongAt = DateTime.now();
-          _foregroundProbeTimer?.cancel();
           _handleMessage(message);
         },
         onError: (error) {
-          if (generation != _connectionGeneration || _channel != channel) {
-            return;
-          }
           _status = ConnectionStatus.error;
           addLog('连接错误: $error');
           _cleanupConnection();
@@ -1000,13 +940,9 @@ class LocalTypeProvider extends ChangeNotifier with WidgetsBindingObserver {
           notifyListeners();
         },
         onDone: () {
-          if (generation != _connectionGeneration || _channel != channel) {
-            return;
-          }
           if (_status != ConnectionStatus.disconnected) {
             addLog('连接意外断开');
             _status = ConnectionStatus.disconnected;
-            _authStatus = AuthStatus.unauthenticated;
             _cleanupConnection();
             _scheduleReconnect();
           } else {
@@ -1017,7 +953,6 @@ class LocalTypeProvider extends ChangeNotifier with WidgetsBindingObserver {
         },
       );
     } catch (e) {
-      if (generation != _connectionGeneration) return;
       _status = ConnectionStatus.error;
       addLog('连接失败: $e');
       _cleanupConnection();
@@ -1026,19 +961,32 @@ class LocalTypeProvider extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
-  void _handleConnectionLost(String logMsg) {
-    addLog(logMsg);
-    _channel?.sink.close();
-    _cleanupConnection();
-    _status = ConnectionStatus.disconnected;
-    _authStatus = AuthStatus.unauthenticated;
-    _scheduleReconnect();
-    notifyListeners();
-  }
-
   Future<void> _handleMessage(dynamic message) async {
+    // 二进制帧（协议 v2 或旧版语音帧）
+    if (message is List<int>) {
+      final bytes = Uint8List.fromList(message);
+      // LTF2 头：按 channel 分流
+      if (bytes.length >= 20 &&
+          bytes[0] == 0x4C &&
+          bytes[1] == 0x54 &&
+          bytes[2] == 0x46 &&
+          bytes[3] == 0x32) {
+        final channel = bytes[5];
+        if (channel == 4) {
+          fileService.handleChunk(bytes);
+        } else if (channel == 2) {
+          audioService.write(Uint8List.sublistView(bytes, 20));
+        } else if (channel == 5) {
+          // 电脑屏幕帧（JPEG）
+          remoteScreenService.handleFrame(Uint8List.sublistView(bytes, 20));
+        }
+        return;
+      }
+      fileService.handleChunk(bytes);
+      return;
+    }
     try {
-      final Map<String, dynamic> msg = jsonDecode(message as String);
+      final Map<String, dynamic> msg = jsonDecode(message);
       switch (msg['type']) {
         case 'pong':
           break;
@@ -1046,144 +994,144 @@ class LocalTypeProvider extends ChangeNotifier with WidgetsBindingObserver {
           addLog('需要配对验证码，请查看电脑端弹窗');
           _authStatus = AuthStatus.pairingRequired;
           notifyListeners();
-          onPairingRequired?.call('请输入电脑端显示的验证码');
+          if (onPairingRequired != null) {
+            onPairingRequired!('请输入电脑端显示的验证码');
+          }
           break;
         case 'pairingsuccess':
-          final connectedIp = _lastConnectedIp;
-          if (connectedIp == null) break;
+          final token = msg['token'];
+          final serverOs = msg['os'];
+          if (serverOs != null) _remoteServerOs = serverOs;
 
-          final token = msg['token'] as String?;
-          final serverOs = msg['os'] as String?;
-          final serverName = msg['name'] as String?;
-          final serverId = msg['server_id'] as String?;
-          if (serverOs != null && serverOs.isNotEmpty) {
-            _remoteServerOs = serverOs;
-          }
-          if (serverId != null && serverId.isNotEmpty) {
-            _remoteServerId = serverId;
-          }
-          if (serverName != null && serverName.isNotEmpty) {
-            final idx = _findPairedIndex(connectedIp, serverId: _remoteServerId);
-            if (idx != -1 && _pairedDevices[idx].alias != null) {
-              _remoteServerName = _pairedDevices[idx].displayName;
-            } else {
-              _remoteServerName = serverName;
-            }
-          }
-
-          if (token != null) {
-            final id = _remoteServerId ?? connectedIp;
-            await _saveToken(id, token);
-            if (_remoteServerId != null && _tokens.containsKey(connectedIp)) {
-              _tokens.remove(connectedIp);
-              await _saveTokens();
-            }
-          }
-
+          final id = _remoteServerId ?? _lastConnectedIp!;
+          await _saveToken(id, token);
+          // 自动加入已配对设备列表以便管理
           await _savePairedDevice(
-            connectedIp,
-            serverName ?? _remoteServerName ?? '桌面端 ($connectedIp)',
-            _remoteServerOs,
+            _lastConnectedIp!,
+            _remoteServerName ?? '桌面端 ($_lastConnectedIp)',
+            _remoteServerOs, // 使用更新后的 OS
             _remoteServerId,
-            port: _lastConnectedPort,
           );
           _authStatus = AuthStatus.authenticated;
           addLog('配对成功！');
+          unawaited(_ensureBackgroundReady());
           notifyListeners();
           break;
         case 'authsuccess':
-          final connectedIp = _lastConnectedIp;
-          final serverOs = msg['os'] as String?;
-          final serverName = msg['name'] as String?;
-          final serverId = msg['server_id'] as String?;
-
-          if (serverOs != null && serverOs.isNotEmpty) {
-            _remoteServerOs = serverOs;
-          }
-          if (serverId != null && serverId.isNotEmpty) {
-            if (_remoteServerId == null &&
-                connectedIp != null &&
-                _tokens.containsKey(connectedIp)) {
-              final token = _tokens.remove(connectedIp);
-              if (token != null) {
-                _tokens[serverId] = token;
-                await _saveTokens();
-              }
-            }
-            _remoteServerId = serverId;
-          }
-          if (serverName != null && serverName.isNotEmpty) {
-            final idx = connectedIp != null
-                ? _findPairedIndex(connectedIp, serverId: _remoteServerId)
-                : -1;
-            if (idx != -1 && _pairedDevices[idx].alias != null) {
-              _remoteServerName = _pairedDevices[idx].displayName;
-            } else {
-              _remoteServerName = serverName;
-            }
-          }
+          final serverOs = msg['os'];
+          if (serverOs != null) _remoteServerOs = serverOs;
 
           _authStatus = AuthStatus.authenticated;
-          if (connectedIp != null) {
+          // 确保认证成功的设备也在管理列表中
+          if (_lastConnectedIp != null) {
             await _savePairedDevice(
-              connectedIp,
-              serverName ?? _remoteServerName ?? '桌面端 ($connectedIp)',
+              _lastConnectedIp!,
+              _remoteServerName ?? '桌面端 ($_lastConnectedIp)',
               _remoteServerOs,
               _remoteServerId,
-              port: _lastConnectedPort,
             );
           }
           addLog('认证成功');
+          unawaited(_ensureBackgroundReady());
           notifyListeners();
           break;
         case 'authfailed':
           addLog('认证失败，令牌已失效或设备已被移除');
-          await _clearRemotePairing(_remoteServerId, _lastConnectedIp);
-          disconnect();
+          if (_remoteServerId != null) {
+            _tokens.remove(_remoteServerId);
+          }
+          if (_lastConnectedIp != null) {
+            _tokens.remove(_lastConnectedIp);
+          }
+          _saveTokens();
+          disconnect(); // 直接断开，不再自动发起配对请求
           break;
         case 'unpaired':
           _addSystemMessage('连接已撤销或已解除配对');
-          await _clearRemotePairing(_remoteServerId, _lastConnectedIp);
-          disconnect();
-          break;
-        case 'portchanged':
-          final rawPort = msg['port'];
-          final newPort = rawPort is int ? rawPort : int.tryParse('$rawPort');
-          final targetIp = _lastConnectedIp;
-          final targetServerId = _remoteServerId;
-          if (newPort != null &&
-              newPort >= 1024 &&
-              newPort <= 65535 &&
-              targetIp != null) {
-            addLog('电脑端端口已切换至 $newPort，正在重新连接...');
-            final idx = _findPairedIndex(targetIp, serverId: targetServerId);
-            if (idx != -1) {
-              _pairedDevices[idx] =
-                  _pairedDevices[idx].copyWith(port: newPort);
-              await _persistPairedDevices();
-            }
-            await connect(targetIp, port: newPort);
+          if (_remoteServerId != null) {
+            _tokens.remove(_remoteServerId);
           }
+          if (_lastConnectedIp != null) {
+            _tokens.remove(_lastConnectedIp);
+          }
+          _saveTokens();
+          disconnect();
           break;
         case 'ack':
           final msgId = msg['msg_id'];
-          final ok = msg['ok'] as bool? ?? true;
           final index = _messages.indexWhere((m) => m.id == msgId);
           if (index != -1) {
-            _messages[index].status =
-                ok ? MessageStatus.acked : MessageStatus.error;
-            if (!ok && msg['error'] != null) {
-              addLog('桌面端注入失败: ${msg['error']}');
-            }
+            _messages[index].status = MessageStatus.acked;
             notifyListeners();
           }
           break;
         case 'error':
-          final errText = (msg['message'] as String?) ?? '未知错误';
-          addLog('服务端错误: $errText');
-          if (_authStatus == AuthStatus.pairingRequired) {
-            onPairingError?.call(errText);
-          }
+          addLog('服务端错误: ${msg['message']}');
+          break;
+        case 'startmic':
+          final requestId = (msg['request_id'] as num?)?.toInt() ?? 0;
+          addLog('电脑请求调用麦克风');
+          unawaited(voiceService.setMicActive(true));
+          await voiceService.start(requestId);
+          break;
+        case 'stopmic':
+          addLog('电脑结束录音请求');
+          await voiceService.stop();
+          unawaited(voiceService.setMicActive(false));
+          break;
+        case 'audiostreamstart':
+          final rate = (msg['sample_rate'] as num?)?.toInt() ?? 48000;
+          final channels = (msg['channels'] as num?)?.toInt() ?? 2;
+          addLog('电脑开始共享声音（${rate}Hz/${channels}ch）');
+          await audioService.start(rate, channels);
+          notifyListeners();
+          break;
+        case 'audiostreamstop':
+          addLog('电脑停止共享声音');
+          await audioService.stop();
+          notifyListeners();
+          break;
+        case 'welcome':
+          addLog('协议协商完成（v${msg['protocol']}）');
+          break;
+        case 'screenstreamstart':
+          addLog('电脑开始共享屏幕');
+          remoteScreenService.handleStreamStart(msg);
+          notifyListeners();
+          break;
+        case 'screenstreamstop':
+          addLog('电脑停止共享屏幕');
+          remoteScreenService.handleStreamStop();
+          notifyListeners();
+          break;
+        case 'powerresult':
+          addLog(msg['ok'] == true
+              ? '电源操作已执行: ${msg['action']}'
+              : '电源操作失败: ${msg['message'] ?? msg['action']}');
+          break;
+        case 'volumestate':
+          addLog('电脑音量: ${(((msg['level'] as num?) ?? 0) * 100).round()}%'
+              '${msg['muted'] == true ? '（已静音）' : ''}');
+          break;
+        case 'fileoffer':
+          addLog('电脑要发送文件: ${msg['name']}');
+          await fileService.handleOffer(msg);
+          break;
+        case 'fileaccept':
+          await fileService.handleAccept(msg);
+          break;
+        case 'fileack':
+          fileService.handleAck(msg);
+          break;
+        case 'filereject':
+          fileService.handleReject(msg);
+          break;
+        case 'filecomplete':
+          fileService.handleRemoteComplete(msg);
+          addLog('电脑已收到文件: ${msg['name']}');
+          break;
+        case 'fileabort':
+          addLog('文件传输失败: ${msg['reason']}');
           break;
         default:
           addLog('收到: $message');
@@ -1217,7 +1165,7 @@ class LocalTypeProvider extends ChangeNotifier with WidgetsBindingObserver {
 
   void submitPairingCode(String code) {
     if (_channel == null) return;
-    addLog('提交验证码');
+    addLog('提交验证码: $code');
     _channel!.sink.add(jsonEncode({
       'type': 'verifypairing',
       'device_id': _deviceId,
@@ -1225,20 +1173,6 @@ class LocalTypeProvider extends ChangeNotifier with WidgetsBindingObserver {
       'code': code,
       'os': Platform.operatingSystem
     }));
-  }
-
-  Future<void> _clearRemotePairing(String? serverId, String? ip) async {
-    if (serverId != null && serverId.isNotEmpty) {
-      _tokens.remove(serverId);
-    }
-    if (ip != null && ip.isNotEmpty) {
-      _tokens.remove(ip);
-    }
-    _pairedDevices.removeWhere((d) =>
-        (serverId != null && serverId.isNotEmpty && d.serverId == serverId) ||
-        (ip != null && ip.isNotEmpty && d.ip == ip));
-    await _saveTokens();
-    await _persistPairedDevices();
   }
 
   Future<void> _saveToken(String key, String token) async {
@@ -1252,24 +1186,16 @@ class LocalTypeProvider extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   void disconnect() {
-    final hadSession = _status != ConnectionStatus.disconnected ||
-        _channel != null ||
-        _reconnectTimer != null;
-    if (!hadSession) return;
+    if (_status == ConnectionStatus.disconnected) return;
 
-    _connectionGeneration++;
     _stopReconnect();
-    if (_status == ConnectionStatus.connected) {
-      _addSystemMessage('已断开连接');
-    }
+    _addSystemMessage('已断开连接');
     _channel?.sink.close();
     _cleanupConnection();
     _status = ConnectionStatus.disconnected;
     _authStatus = AuthStatus.unauthenticated;
     _lastConnectedIp = null;
-    _lastConnectedPort = defaultPort;
     _remoteServerName = null;
-    _remoteServerId = null;
     _reconnectAttempts = 0;
     notifyListeners();
   }
@@ -1277,26 +1203,23 @@ class LocalTypeProvider extends ChangeNotifier with WidgetsBindingObserver {
   void _cleanupConnection() {
     _stopHeartbeat();
     _channel = null;
+    _voiceRecording = false;
+    remoteScreenService.handleStreamStop();
+    unawaited(voiceService.stop(silent: true));
+    unawaited(voiceService.setMicActive(false));
+    unawaited(audioService.stop());
   }
 
   void _startHeartbeat() {
     _stopHeartbeat();
-    _lastPongAt = DateTime.now();
-    _heartbeatTimer =
-        Timer.periodic(const Duration(seconds: _heartbeatIntervalSec), (timer) {
-      if (_status != ConnectionStatus.connected || _channel == null) return;
-
-      if (_lastPongAt != null &&
-          DateTime.now().difference(_lastPongAt!).inSeconds >=
-              _heartbeatTimeoutSec) {
-        _handleConnectionLost('心跳超时，正在重连...');
-        return;
-      }
-
-      try {
-        _channel!.sink.add(jsonEncode({'type': 'ping'}));
-      } catch (e) {
-        _handleConnectionLost('心跳失败: $e');
+    _heartbeatTimer = Timer.periodic(const Duration(seconds: 25), (timer) {
+      if (_status == ConnectionStatus.connected && _channel != null) {
+        try {
+          _channel!.sink.add(jsonEncode({'type': 'ping'}));
+        } catch (e) {
+          addLog('心跳失败: $e');
+          disconnect();
+        }
       }
     });
   }
@@ -1304,18 +1227,14 @@ class LocalTypeProvider extends ChangeNotifier with WidgetsBindingObserver {
   void _stopHeartbeat() {
     _heartbeatTimer?.cancel();
     _heartbeatTimer = null;
-    _foregroundProbeTimer?.cancel();
-    _foregroundProbeTimer = null;
   }
 
   void _scheduleReconnect() {
-    if (_reconnectAttempts >= _maxReconnectAttempts) {
+    if (_reconnectAttempts >= 5) {
       addLog('达到最大重连次数，已停止');
       _status = ConnectionStatus.disconnected;
       _remoteServerName = null;
-      _remoteServerId = null;
       _lastConnectedIp = null;
-      _lastConnectedPort = defaultPort;
       _authStatus = AuthStatus.unauthenticated;
       notifyListeners();
       return;
@@ -1323,28 +1242,17 @@ class LocalTypeProvider extends ChangeNotifier with WidgetsBindingObserver {
 
     if (_lastConnectedIp == null) return;
 
-    final baseDelay = min(30, 1 << _reconnectAttempts);
-    final jitterMs = Random().nextInt(400);
-    final delay = Duration(seconds: baseDelay, milliseconds: jitterMs);
-    addLog('将在 ${baseDelay}s 后重连...');
-
-    if (_reconnectAttempts == 1 && !_isScanning) {
-      unawaited(startDeviceDiscovery());
-    }
+    const delaySeconds = 2;
+    addLog('将在 ${delaySeconds}s 后重连...');
 
     _reconnectTimer?.cancel();
-    _reconnectTimer = Timer(delay, () {
-      if (_lastConnectedIp == null) return;
+    _reconnectTimer = Timer(const Duration(seconds: delaySeconds), () {
       _reconnectAttempts++;
-      connect(_lastConnectedIp!, port: _lastConnectedPort, isRetry: true);
+      connect(_lastConnectedIp!, isRetry: true);
     });
   }
 
   void _stopReconnect() {
-    if (_reconnectAttempts == 1 && !_isScanning) {
-      unawaited(startDeviceDiscovery());
-    }
-
     _reconnectTimer?.cancel();
     _reconnectTimer = null;
   }
@@ -1364,7 +1272,41 @@ class LocalTypeProvider extends ChangeNotifier with WidgetsBindingObserver {
     final text = textController.text;
     if (text.isEmpty) return;
 
-    _sendContent(text, clearInput: true);
+    final msgId = DateTime.now().millisecondsSinceEpoch.toString();
+
+    // UI 先上屏
+    final messageObj = MessageModel(
+      id: msgId,
+      text: text,
+      timestamp: DateTime.now(),
+      status: MessageStatus.sending,
+    );
+    _messages.insert(0, messageObj);
+    notifyListeners();
+
+    final message = jsonEncode({
+      'type': 'send',
+      'content': text,
+      'method': _injectionMethod,
+      'msg_id': msgId,
+    });
+
+    try {
+      _channel!.sink.add(message);
+
+      // 更新状态为已送出（单勾）
+      messageObj.status = MessageStatus.sent;
+
+      addLog('已发送: ${text.length > 20 ? '${text.substring(0, 20)}...' : text}');
+      _addToHistory(text);
+      _addCharCount(text.length);
+      textController.clear();
+      notifyListeners();
+    } catch (e) {
+      messageObj.status = MessageStatus.error;
+      addLog('发送失败: $e');
+      notifyListeners();
+    }
   }
 
   void sendDirectText(String text) {
@@ -1372,14 +1314,13 @@ class LocalTypeProvider extends ChangeNotifier with WidgetsBindingObserver {
         _authStatus != AuthStatus.authenticated) {
       return;
     }
-    if (text.isEmpty) return;
+    if (text.isEmpty) {
+      return;
+    }
 
-    _sendContent(text, clearInput: false);
-  }
+    final msgId = DateTime.now().millisecondsSinceEpoch.toString();
 
-  void _sendContent(String text, {required bool clearInput}) {
-    final msgId = '${DateTime.now().millisecondsSinceEpoch}_${++_msgSeq}';
-
+    // UI 先上屏
     final messageObj = MessageModel(
       id: msgId,
       text: text,
@@ -1400,12 +1341,10 @@ class LocalTypeProvider extends ChangeNotifier with WidgetsBindingObserver {
       _channel!.sink.add(message);
       messageObj.status = MessageStatus.sent;
 
-      final preview = text.length > 20 ? '${text.substring(0, 20)}...' : text;
-      addLog(clearInput ? '已发送: $preview' : '快捷发送: $preview');
+      addLog(
+          '快捷发送: ${text.length > 20 ? '${text.substring(0, 20)}...' : text}');
+      _addToHistory(text);
       _addCharCount(text.length);
-      if (clearInput) {
-        textController.clear();
-      }
       notifyListeners();
     } catch (e) {
       messageObj.status = MessageStatus.error;
@@ -1414,8 +1353,19 @@ class LocalTypeProvider extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
+  void _addToHistory(String text) async {
+    _sendHistory.remove(text);
+    _sendHistory.insert(0, text);
+    if (_sendHistory.length > _maxHistory) {
+      _sendHistory = _sendHistory.sublist(0, _maxHistory);
+    }
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setStringList('send_history', _sendHistory);
+    notifyListeners();
+  }
+
   void clearHistory() async {
-    _messages.clear();
+    _sendHistory.clear();
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove('send_history');
     notifyListeners();
@@ -1425,7 +1375,7 @@ class LocalTypeProvider extends ChangeNotifier with WidgetsBindingObserver {
 
   Future<void> addPhrase(String label, String content) async {
     final phrase = QuickPhrase(
-      id: '${DateTime.now().millisecondsSinceEpoch}_${++_msgSeq}',
+      id: DateTime.now().millisecondsSinceEpoch.toString(),
       label: label,
       content: content,
     );
@@ -1484,14 +1434,12 @@ class LocalTypeProvider extends ChangeNotifier with WidgetsBindingObserver {
 
   Future<void> checkForUpdate({bool silent = false}) async {
     _isCheckingUpdate = true;
-    _updateError = null;
     if (!silent) notifyListeners();
 
     try {
       final info = await UpdateService.checkForUpdate();
       _updateInfo = info;
     } catch (e) {
-      _updateError = e.toString();
       if (!silent) {
         addLog('检查更新失败: $e');
       }
@@ -1514,7 +1462,7 @@ class LocalTypeProvider extends ChangeNotifier with WidgetsBindingObserver {
     _messages.insert(
       0,
       MessageModel(
-        id: 'sys_${DateTime.now().millisecondsSinceEpoch}_${++_msgSeq}',
+        id: 'sys_${DateTime.now().millisecondsSinceEpoch}',
         text: text,
         timestamp: DateTime.now(),
         isSystem: true,
